@@ -52,6 +52,17 @@ export DEEPSEEK_API_KEY=sk-...
 
 不配置也能正常浏览、下载、阅读教材，只是出题、批改、问答会提示去设置。
 
+## 临时公网访问
+
+默认只监听本机。临时给别人看时，先设一个访问密码再启动，然后用隧道工具把 8001 端口暴露出去：
+
+```bash
+PORT=8001 KEBEN_ACCESS_PASSWORD='自己设一个密码' ./run.sh
+ssh -R 80:localhost:8001 nokey@localhost.run
+```
+
+隧道工具会打印一个 `https://…` 网址，打开时浏览器会要求输入用户名 `keben` 和上面设的密码。地址随隧道进程存活，关掉终端就失效。账号名可用 `KEBEN_ACCESS_USER` 改。
+
 ## 目录结构
 
 ```

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+import hmac
+import os
 import time
 from pathlib import Path
 
@@ -14,6 +17,27 @@ from .llm import LLMError, NotConfigured, chat as llm_chat, current_settings
 
 app = FastAPI(title="课本伴学", version="1.0")
 db.init()
+
+ACCESS_USER = os.environ.get("KEBEN_ACCESS_USER", "keben")
+ACCESS_PASSWORD = os.environ.get("KEBEN_ACCESS_PASSWORD", "")
+
+
+@app.middleware("http")
+async def require_access(request: Request, call_next):
+    """设了 KEBEN_ACCESS_PASSWORD 就启用 Basic Auth，方便把服务临时暴露到公网。"""
+    if not ACCESS_PASSWORD:
+        return await call_next(request)
+    header = request.headers.get("authorization", "")
+    if header.startswith("Basic "):
+        try:
+            raw = base64.b64decode(header[6:]).decode("utf-8")
+            user, _, password = raw.partition(":")
+            if user == ACCESS_USER and hmac.compare_digest(password, ACCESS_PASSWORD):
+                return await call_next(request)
+        except (ValueError, UnicodeDecodeError):
+            pass
+    return Response("需要访问密码", status_code=401,
+                    headers={"WWW-Authenticate": 'Basic realm="Keben"'})
 
 
 @app.exception_handler(NotConfigured)
