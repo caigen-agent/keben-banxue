@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 from .config import DATA_DIR
 
 DB_FILE = DATA_DIR / "study.db"
+
+# 线上用 DATABASE_URL（Postgres）；本地不设就继续用 SQLite。
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+IS_PG = DATABASE_URL.startswith(("postgres://", "postgresql://"))
+
 _lock = threading.RLock()
 
 SCHEMA = """
@@ -89,7 +94,13 @@ CREATE TABLE IF NOT EXISTS events (
   detail TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 """
+
+SCHEMA_PG = SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
 
 # 老库升级：给历史表补 user_id 列（0 表示升级前的数据，不归属任何账号）。
 MIGRATIONS = [
@@ -105,34 +116,107 @@ def now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-def conn() -> sqlite3.Connection:
+class _Cursor:
+    """统一 SQLite 和 Postgres 的游标差异：占位符、lastrowid、字典行。"""
+
+    def __init__(self, cur, pg: bool):
+        self._cur = cur
+        self._pg = pg
+
+    @property
+    def lastrowid(self):
+        if not self._pg:
+            return self._cur.lastrowid
+        row = self._cur.fetchone()
+        return row["id"] if row else None
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+    def __iter__(self):
+        return iter(self._cur)
+
+
+class _Conn:
+    """把 `?` 占位符自动换成 Postgres 的 `%s`，其余调用方不用改。"""
+
+    def __init__(self, raw, pg: bool):
+        self._raw = raw
+        self._pg = pg
+
+    def execute(self, sql: str, params=()):
+        if self._pg:
+            sql = sql.replace("?", "%s")
+        return _Cursor(self._raw.execute(sql, params), self._pg)
+
+    def executescript(self, script: str) -> None:
+        if not self._pg:
+            self._raw.executescript(script)
+            return
+        for stmt in script.split(";"):
+            stmt = stmt.strip()
+            if stmt:
+                self._raw.execute(stmt)
+
+    def __enter__(self):
+        self._raw.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self._raw.__exit__(*exc)
+
+
+def conn() -> _Conn:
+    if IS_PG:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        url = DATABASE_URL
+        if url.startswith("postgres://"):
+            url = "postgresql://" + url[len("postgres://"):]
+        raw = psycopg.connect(url, row_factory=dict_row, connect_timeout=10)
+        return _Conn(raw, True)
     c = sqlite3.connect(DB_FILE)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA journal_mode=WAL")
-    return c
+    return _Conn(c, False)
 
 
 def init() -> None:
     with _lock, conn() as c:
-        c.executescript(SCHEMA)
+        c.executescript(SCHEMA_PG if IS_PG else SCHEMA)
         for table, column, decl in MIGRATIONS:
-            cols = {r["name"] for r in c.execute(f"PRAGMA table_info({table})").fetchall()}
-            if column not in cols:
+            if IS_PG:
+                row = c.execute(
+                    "SELECT 1 FROM information_schema.columns "
+                    "WHERE table_name=? AND column_name=?",
+                    (table, column)).fetchone()
+            else:
+                row = None
+                cols = {r["name"] for r in
+                        c.execute(f"PRAGMA table_info({table})").fetchall()}
+                row = 1 if column in cols else None
+            if not row:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
         c.execute("CREATE INDEX IF NOT EXISTS idx_attempts_user ON attempts(user_id)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_wrong_user ON wrong_book(user_id)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_events_user ON events(user_id)")
 
 
 # ---------- 账号与会话 ----------
 
 def create_user(username: str, password_hash: str, salt: str, nickname: str,
                 role: str = "user") -> dict:
+    sql = ("INSERT INTO users(username, password_hash, salt, nickname, role, created_at) "
+           "VALUES(?,?,?,?,?,?)")
+    if IS_PG:
+        sql += " RETURNING id"
     with _lock, conn() as c:
-        cur = c.execute(
-            "INSERT INTO users(username, password_hash, salt, nickname, role, created_at) "
-            "VALUES(?,?,?,?,?,?)",
-            (username, password_hash, salt, nickname or "同学", role, now()))
+        cur = c.execute(sql, (username, password_hash, salt, nickname or "同学", role, now()))
         uid = int(cur.lastrowid)
     return get_user_by_id(uid)
 
@@ -186,6 +270,24 @@ def delete_user_sessions(uid: int, keep: str = "") -> None:
         c.execute("DELETE FROM sessions WHERE user_id=? AND token<>?", (uid, keep))
 
 
+# ---------- 键值设置（AI 配置等） ----------
+
+def get_meta(key: str) -> str | None:
+    with conn() as c:
+        row = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def set_meta(key: str, value: str) -> None:
+    if IS_PG:
+        sql = ("INSERT INTO settings(key, value) VALUES(?,?) "
+               "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value")
+    else:
+        sql = "INSERT OR REPLACE INTO settings(key, value) VALUES(?,?)"
+    with _lock, conn() as c:
+        c.execute(sql, (key, value))
+
+
 # ---------- 个人资料 ----------
 
 PROFILE_FIELDS = ("nickname", "grade", "current_book", "daily_goal")
@@ -227,11 +329,19 @@ def add_event(uid: int, kind: str, book_id: str = "", chapter_id: str = "",
 
 def save_quiz(uid: int, quiz_id: str, book_id: str, chapter_id: str, chapter_title: str,
               questions: list[dict]) -> None:
+    if IS_PG:
+        sql = ("INSERT INTO quiz_sets(id, user_id, book_id, chapter_id, chapter_title, "
+               "questions, created_at) VALUES(?,?,?,?,?,?,?) "
+               "ON CONFLICT (id) DO UPDATE SET user_id=EXCLUDED.user_id, "
+               "book_id=EXCLUDED.book_id, chapter_id=EXCLUDED.chapter_id, "
+               "chapter_title=EXCLUDED.chapter_title, questions=EXCLUDED.questions, "
+               "created_at=EXCLUDED.created_at")
+    else:
+        sql = ("INSERT OR REPLACE INTO quiz_sets(id, user_id, book_id, chapter_id, "
+               "chapter_title, questions, created_at) VALUES(?,?,?,?,?,?,?)")
     with _lock, conn() as c:
-        c.execute("INSERT OR REPLACE INTO quiz_sets(id, user_id, book_id, chapter_id, chapter_title, "
-                  "questions, created_at) VALUES(?,?,?,?,?,?,?)",
-                  (quiz_id, uid, book_id, chapter_id, chapter_title,
-                   json.dumps(questions, ensure_ascii=False), now()))
+        c.execute(sql, (quiz_id, uid, book_id, chapter_id, chapter_title,
+                        json.dumps(questions, ensure_ascii=False), now()))
 
 
 def get_quiz(quiz_id: str, uid: int) -> dict | None:
@@ -247,12 +357,14 @@ def get_quiz(quiz_id: str, uid: int) -> dict | None:
 
 def save_attempt(uid: int, quiz_id: str, book_id: str, chapter_id: str, chapter_title: str,
                  score: int, total: int, detail: list[dict], answers: dict) -> int:
+    sql = ("INSERT INTO attempts(user_id, quiz_id, book_id, chapter_id, chapter_title, score, "
+           "total, detail, answers, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
+    if IS_PG:
+        sql += " RETURNING id"
     with _lock, conn() as c:
-        cur = c.execute(
-            "INSERT INTO attempts(user_id, quiz_id, book_id, chapter_id, chapter_title, score, total, "
-            "detail, answers, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (uid, quiz_id, book_id, chapter_id, chapter_title, score, total,
-             json.dumps(detail, ensure_ascii=False), json.dumps(answers, ensure_ascii=False), now()))
+        cur = c.execute(sql, (uid, quiz_id, book_id, chapter_id, chapter_title, score, total,
+                              json.dumps(detail, ensure_ascii=False),
+                              json.dumps(answers, ensure_ascii=False), now()))
         return int(cur.lastrowid)
 
 
@@ -273,8 +385,8 @@ def add_wrong(uid: int, book_id: str, chapter_id: str, chapter_title: str, kp: s
                     return
             except (json.JSONDecodeError, TypeError):
                 continue
-        c.execute("INSERT INTO wrong_book(user_id, book_id, chapter_id, chapter_title, knowledge_point, "
-                  "question, my_answer, correct_answer, explanation, created_at) "
+        c.execute("INSERT INTO wrong_book(user_id, book_id, chapter_id, chapter_title, "
+                  "knowledge_point, question, my_answer, correct_answer, explanation, created_at) "
                   "VALUES(?,?,?,?,?,?,?,?,?,?)",
                   (uid, book_id, chapter_id, chapter_title, kp, payload, my_answer, correct,
                    explanation, now()))
@@ -298,9 +410,14 @@ def mark_mastered(uid: int, wid: int) -> None:
 
 
 def create_chat(uid: int, chat_id: str, book_id: str, chapter_id: str) -> None:
+    if IS_PG:
+        sql = ("INSERT INTO chats(id, user_id, book_id, chapter_id, created_at) "
+               "VALUES(?,?,?,?,?) ON CONFLICT (id) DO NOTHING")
+    else:
+        sql = ("INSERT OR IGNORE INTO chats(id, user_id, book_id, chapter_id, created_at) "
+               "VALUES(?,?,?,?,?)")
     with _lock, conn() as c:
-        c.execute("INSERT OR IGNORE INTO chats(id, user_id, book_id, chapter_id, created_at) "
-                  "VALUES(?,?,?,?,?)", (chat_id, uid, book_id, chapter_id, now()))
+        c.execute(sql, (chat_id, uid, book_id, chapter_id, now()))
 
 
 def own_chat(uid: int, chat_id: str) -> bool:
@@ -326,6 +443,8 @@ def chat_history(chat_id: str, uid: int, limit: int = 20) -> list[dict]:
 
 def stats(uid: int) -> dict:
     today = date.today().isoformat()
+    week_expr = ("to_char(CURRENT_DATE - INTERVAL '6 days', 'YYYY-MM-DD')" if IS_PG
+                 else "date('now','-6 day')")
     with conn() as c:
         total = c.execute("SELECT COUNT(*) n, COALESCE(SUM(total),0) t, COALESCE(SUM(score),0) s "
                           "FROM attempts WHERE user_id=?", (uid,)).fetchone()
@@ -342,8 +461,8 @@ def stats(uid: int) -> dict:
                        "WHERE user_id=? AND mastered=0 GROUP BY knowledge_point "
                        "ORDER BY n DESC LIMIT 8", (uid,)).fetchall()
         week = c.execute(
-            "SELECT substr(created_at,1,10) d, SUM(score) s, SUM(total) t FROM attempts "
-            "WHERE user_id=? AND created_at >= date('now','-6 day') GROUP BY d ORDER BY d",
+            f"SELECT substr(created_at,1,10) d, SUM(score) s, SUM(total) t FROM attempts "
+            f"WHERE user_id=? AND created_at >= {week_expr} GROUP BY d ORDER BY d",
             (uid,)).fetchall()
     days = [r["d"] for r in streak_rows]
     streak = 0

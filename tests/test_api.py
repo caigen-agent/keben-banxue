@@ -4,12 +4,15 @@ from fastapi.testclient import TestClient
 from app import db
 from app.main import app
 
+from conftest import reset_pg
+
 
 @pytest.fixture(scope="module")
 def anon(tmp_path_factory):
     """独立数据库，第一个注册的 tester 成为管理员；返回未登录的客户端。"""
     db.DB_FILE = tmp_path_factory.mktemp("db") / "study.db"
     db.init()
+    reset_pg()
     c = TestClient(app)
     r = c.post("/api/auth/register", json={"username": "tester", "password": "secret123",
                                            "nickname": "测试同学"})

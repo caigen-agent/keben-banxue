@@ -1,9 +1,12 @@
 from app import auth, db
 
+from conftest import reset_pg
+
 
 def _fresh(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_FILE", tmp_path / "study.db")
     db.init()
+    reset_pg()
 
 
 def test_wrong_book_does_not_duplicate_same_question(tmp_path, monkeypatch):
@@ -99,6 +102,15 @@ def test_profile_updates(tmp_path, monkeypatch):
     assert p["grade"] == "七年级"
     assert p["daily_goal"] == 15
     assert "password_hash" not in p and "salt" not in p
+
+
+def test_meta_setting_roundtrip(tmp_path, monkeypatch):
+    _fresh(tmp_path, monkeypatch)
+    assert db.get_meta("llm") is None
+    db.set_meta("llm", '{"provider": "deepseek"}')
+    assert db.get_meta("llm") == '{"provider": "deepseek"}'
+    db.set_meta("llm", '{"provider": "qwen"}')
+    assert db.get_meta("llm") == '{"provider": "qwen"}'
 
 
 def _add_user(name: str) -> int:

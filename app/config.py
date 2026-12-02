@@ -78,6 +78,16 @@ def _chmod_private(path: Path) -> None:
         pass
 
 
+def _load_db_config() -> dict | None:
+    """线上 AI 配置存数据库（Postgres），重启不丢；本地没库时返回空。"""
+    try:
+        from . import db
+        raw = db.get_meta("llm")
+        return json.loads(raw) if raw else None
+    except Exception:
+        return None
+
+
 def load_config() -> dict:
     cfg = {"llm": dict(DEFAULT_LLM)}
     if CONFIG_FILE.exists():
@@ -86,6 +96,9 @@ def load_config() -> dict:
             cfg["llm"].update(raw.get("llm") or {})
         except (json.JSONDecodeError, OSError):
             pass
+    stored = _load_db_config()
+    if stored:
+        cfg["llm"].update(stored)
     env_key = os.environ.get("KEBEN_LLM_API_KEY") or os.environ.get("DEEPSEEK_API_KEY")
     if env_key and not cfg["llm"].get("api_key"):
         cfg["llm"]["api_key"] = env_key
@@ -98,6 +111,11 @@ def save_config(cfg: dict) -> None:
     _chmod_private(tmp)
     tmp.replace(CONFIG_FILE)
     _chmod_private(CONFIG_FILE)
+    try:
+        from . import db
+        db.set_meta("llm", json.dumps(cfg.get("llm") or {}, ensure_ascii=False))
+    except Exception:
+        pass
 
 
 def llm_settings() -> dict:

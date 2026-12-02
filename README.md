@@ -14,7 +14,7 @@
 - **知识卡片**：把一节教材整理成要点、例子和易错点。
 - **学情统计**：今日练习、连续天数、正确率、薄弱知识点。
 - **账号登录**：注册／登录后使用，练习、错题、对话按账号隔离，互相看不到。第一个注册的账号是管理员，负责配置 AI。
-- **本地优先**：学习记录存在本机 SQLite，AI Key 存在本机 `data/config.json`（权限 600），不上传。
+- **数据持久**：线上账号、AI 配置和学习记录存在 Postgres，重新部署、休眠、重启都不丢；本机默认用 SQLite。
 
 ## 快速开始
 
@@ -43,7 +43,9 @@ uvicorn app.main:app --port 8000
 KEBEN_INVITE_CODE='自己设一个邀请码' uvicorn app.main:app --port 8000
 ```
 
-会话保存在 SQLite，有效期 30 天；改密码后其他设备自动退出。Render 免费实例的磁盘是临时的：重新部署、重启或休眠后，账号、AI 配置和学习记录都会清空（见 Render 文档）。长期使用需要付费实例挂持久磁盘，或把数据换成外部数据库。
+会话有效期 30 天；改密码后其他设备自动退出。设了环境变量 `DATABASE_URL` 就用 Postgres 存账号、AI 配置和学习记录，不设就用本机 SQLite（`data/study.db`）。
+
+线上用的是 Render 免费 Postgres，创建后 30 天到期，到期前需在 Render 后台升级为付费实例，否则数据库会先停用、宽限期后删除。
 
 ## 配置 AI
 
@@ -86,7 +88,7 @@ app/
   books.py     下载、拆分合并、PDF 抽取、章节切分、页面渲染
   agent.py     出题、校验、批改、问答、知识卡片
   llm.py       OpenAI / Anthropic 兼容调用
-  db.py        SQLite：账号、会话、档案、练习、错题、聊天、事件
+  db.py        数据层：本地 SQLite / 线上 Postgres（设 DATABASE_URL），账号、会话、档案、练习、错题、聊天、事件
 web/           原生 HTML/CSS/JS，无构建步骤
 scripts/
   build_catalog.py  从 GitHub 重建教材目录
