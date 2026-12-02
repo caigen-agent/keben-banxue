@@ -94,6 +94,16 @@ def test_bootstrap(client):
     assert "stats" in data and "llm" in data
 
 
+def test_stats_lists_today_practice_records(client):
+    uid = db.get_user_by_username("tester")["id"]
+    db.save_attempt(uid, "quiz-today", "book-x", "chapter-x", "第一章 认识加法", 4, 5, [], {})
+    stats = db.stats(uid)
+    top = stats["today_records"][0]
+    assert top["chapter_title"] == "第一章 认识加法"
+    assert (top["score"], top["total"]) == (4, 5)
+    assert top["created_at"]
+
+
 def test_catalog_and_exams(client):
     r = client.get("/api/catalog", params={"stage": "小学", "subject": "数学", "limit": 10})
     assert r.status_code == 200

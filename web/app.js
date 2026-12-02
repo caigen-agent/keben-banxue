@@ -18,6 +18,7 @@
     quiz: null, answers: {}, qi: 0, result: null,
     setup: { count: 5, types: ["choice", "fill", "judge"], difficulty: 2 },
     chat: { id: null, msgs: [], book: null, chapter: null, busy: false },
+    pick: { stage: "", subject: "", grade: "", publisher: "", gradeTouched: false, items: [], key: "" },
     settings: null,
     explainKey: "",
   };
@@ -268,7 +269,169 @@
   }
 
   /* ---------- 首页 ---------- */
-  function renderHome() {
+  function timeHM(s) {
+    const d = new Date(s);
+    if (Number.isNaN(d.getTime())) return "";
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  function stageFromGrade(grade) {
+    const g = String(grade || "");
+    const stages = S.meta?.stages?.map((s) => s.name) || [];
+    const pick = (prefix) => stages.find((n) => n.startsWith(prefix)) || "";
+    if (!g) return "";
+    if (g.includes("高")) return pick("高中");
+    if (g.includes("大学")) return pick("大学");
+    if (/[七八九]|初/.test(g)) return pick("初中");
+    if (/[一二三四五六]|小/.test(g)) return pick("小学");
+    return "";
+  }
+
+  const PICK_SUBJECT_ORDER = ["语文", "数学", "英语"];
+
+  function orderedSubjects(stageObj) {
+    return [...stageObj.subjects].sort((a, b) => {
+      const ia = PICK_SUBJECT_ORDER.indexOf(a.name);
+      const ib = PICK_SUBJECT_ORDER.indexOf(b.name);
+      if (ia !== ib) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+      return b.count - a.count;
+    });
+  }
+
+  function pickDefaults() {
+    const stages = S.meta?.stages || [];
+    if (!stages.length) return null;
+    if (!stages.some((s) => s.name === S.pick.stage)) {
+      S.pick.stage = stageFromGrade(S.profile?.grade) || S.stage || stages[0].name;
+      S.pick.subject = ""; S.pick.grade = ""; S.pick.publisher = ""; S.pick.key = "";
+    }
+    const stageObj = stages.find((s) => s.name === S.pick.stage) || stages[0];
+    const names = stageObj.subjects.map((s) => s.name);
+    if (!names.includes(S.pick.subject)) {
+      S.pick.subject = names.includes("数学") ? "数学" : names.includes("语文") ? "语文" : (names[0] || "");
+      S.pick.grade = ""; S.pick.publisher = ""; S.pick.key = "";
+    }
+    return stageObj;
+  }
+
+  function pickerChipsHTML(stageObj) {
+    return `
+      <div class="stage-scroll" style="margin-top:12px">
+        ${(S.meta?.stages || []).map((s) => `<button class="chip ${s.name === S.pick.stage ? "active" : ""}" data-pick-stage="${esc(s.name)}">${esc(s.name)}</button>`).join("")}
+      </div>
+      <div class="wrap">
+        ${orderedSubjects(stageObj).map((s) => `<button class="chip soft ${s.name === S.pick.subject ? "active" : ""}" data-pick-subject="${esc(s.name)}">${esc(s.name)}</button>`).join("")}
+      </div>`;
+  }
+
+  function bindPickChips() {
+    const card = $("#pickerCard");
+    if (!card) return;
+    card.querySelectorAll("[data-pick-stage]").forEach((b) => b.onclick = () => {
+      S.pick.stage = b.dataset.pickStage;
+      S.pick.subject = ""; S.pick.grade = ""; S.pick.publisher = "";
+      S.pick.gradeTouched = false; S.pick.key = "";
+      renderPicker();
+    });
+    card.querySelectorAll("[data-pick-subject]").forEach((b) => b.onclick = () => {
+      S.pick.subject = b.dataset.pickSubject;
+      S.pick.grade = ""; S.pick.publisher = "";
+      S.pick.gradeTouched = false; S.pick.key = "";
+      renderPicker();
+    });
+  }
+
+  async function renderPicker() {
+    const card = $("#pickerCard");
+    if (!card) return;
+    const stageObj = pickDefaults();
+    if (!stageObj) return;
+    const key = `${S.pick.stage}|${S.pick.subject}`;
+    card.innerHTML = `
+      <div class="tag">第 一 步</div>
+      <h3>按你的情况选一本教材</h3>
+      <p class="small muted" style="margin:0">先选学段和学科，再按年级、版本挑。选好后，这本书会留在首页。</p>
+      ${pickerChipsHTML(stageObj)}
+      <p class="tiny muted" id="pickStatus" style="margin:12px 0 0">正在翻教材目录…</p>`;
+    bindPickChips();
+    if (S.pick.key !== key) {
+      try {
+        const data = await api(`/api/catalog?stage=${encodeURIComponent(S.pick.stage)}&subject=${encodeURIComponent(S.pick.subject)}&type=textbook&limit=500`);
+        if (`${S.pick.stage}|${S.pick.subject}` !== key) return;
+        S.pick.items = data.items || [];
+        S.pick.key = key;
+      } catch (e) {
+        if (document.body.contains(card) && $("#pickStatus")) $("#pickStatus").textContent = e.message;
+        return;
+      }
+    }
+    if (!document.body.contains(card)) return;
+    paintPicker(stageObj);
+  }
+
+  function paintPicker(stageObj) {
+    const card = $("#pickerCard");
+    if (!card) return;
+    const items = S.pick.items || [];
+    const grades = [...new Set(items.map((b) => b.grade).filter(Boolean))];
+    const publishers = [...new Set(items.map((b) => b.publisher).filter(Boolean))].sort((a, b) => a.localeCompare(b, "zh"));
+    if (!S.pick.gradeTouched && !S.pick.grade && S.profile?.grade && grades.includes(S.profile.grade)) {
+      S.pick.grade = S.profile.grade;
+    }
+    if (S.pick.grade && !grades.includes(S.pick.grade)) S.pick.grade = "";
+    if (S.pick.publisher && !publishers.includes(S.pick.publisher)) S.pick.publisher = "";
+    const matched = items.filter((b) =>
+      (!S.pick.grade || b.grade === S.pick.grade) &&
+      (!S.pick.publisher || b.publisher === S.pick.publisher));
+    const shown = matched.slice(0, 8);
+    card.innerHTML = `
+      <div class="tag">第 一 步</div>
+      <h3>按你的情况选一本教材</h3>
+      <p class="small muted" style="margin:0">先选学段和学科，再按年级、版本挑。选好后，这本书会留在首页。</p>
+      ${pickerChipsHTML(stageObj)}
+      <div class="filter-bar" style="margin:10px 0 8px">
+        <select id="pickGrade">
+          <option value="">全部年级</option>
+          ${grades.map((g) => `<option value="${esc(g)}" ${g === S.pick.grade ? "selected" : ""}>${esc(g)}</option>`).join("")}
+        </select>
+        <select id="pickPublisher">
+          <option value="">全部版本</option>
+          ${publishers.map((p) => `<option value="${esc(p)}" ${p === S.pick.publisher ? "selected" : ""}>${esc(p)}</option>`).join("")}
+        </select>
+      </div>
+      <div class="book-list">
+        ${shown.map((b) => `
+          <a class="book-item" href="#/book/${b.id}">
+            <span class="book-thumb" style="--subj:${subjColor(b.subject)}">${esc((b.subject || "书")[0])}</span>
+            <span class="info">
+              <b>${esc(b.title)}</b>
+              <span class="meta">${esc([b.grade, b.volume, b.publisher].filter(Boolean).join(" · "))}</span>
+            </span>
+            <span class="arrow">›</span>
+          </a>`).join("") || `<div class="empty" style="padding:22px 0"><p>这个条件下没有教材，换个年级或版本。</p></div>`}
+      </div>
+      ${matched.length ? `<p class="tiny muted center" style="margin:10px 0 0">共 ${matched.length} 册${matched.length > shown.length ? `，先显示前 ${shown.length} 册` : ""} · <a href="#/catalog" id="pickAll" style="color:var(--brand)">去教材库看全部</a></p>` : ""}
+    `;
+    bindPickChips();
+    $("#pickGrade").onchange = (e) => {
+      S.pick.grade = e.target.value; S.pick.gradeTouched = true; paintPicker(stageObj);
+    };
+    $("#pickPublisher").onchange = (e) => {
+      S.pick.publisher = e.target.value; paintPicker(stageObj);
+    };
+    const all = $("#pickAll");
+    if (all) all.onclick = () => {
+      S.stage = S.pick.stage; S.subject = S.pick.subject;
+      S.publisher = S.pick.publisher || ""; S.catalogKey = "";
+    };
+  }
+
+  async function renderHome() {
+    try {
+      const fresh = await api("/api/stats");
+      if (fresh) S.stats = fresh;
+    } catch { /* 用启动时的数据 */ }
     const h = new Date().getHours();
     const hello = h < 6 ? "夜深了" : h < 11 ? "早上好" : h < 14 ? "中午好" : h < 18 ? "下午好" : "晚上好";
     const profile = S.profile || { nickname: "同学", daily_goal: 10 };
@@ -279,7 +442,8 @@
     const cb = S.currentBook;
     const last = cb ? ls.get(`kb_last_${cb.id}`, null) : null;
     const chapter = cb?.chapters?.find((c) => c.id === last) || cb?.chapters?.[0];
-    const learnLink = cb && chapter ? `#/learn/${cb.id}/${chapter.id}` : "#/catalog";
+    const learnLink = cb && chapter ? `#/learn/${cb.id}/${chapter.id}` : cb ? `#/book/${cb.id}` : "#/catalog";
+    const records = (stats.today_records || []).slice(0, 5);
 
     const weak = (stats.weak_points || []).slice(0, 4);
     const maxWeak = Math.max(1, ...weak.map((w) => w.n));
@@ -298,29 +462,41 @@
         <p>${chapter ? esc(chapter.title) : "还没有章节"} · ${esc(bookMetaLine(cb))}</p>
         <span class="go">${chapter ? "接着读这一节" : "打开教材"} →</span>
       </a>` : `
-      <a class="card continue-card" href="#/catalog">
-        <div class="tag">开 始 使 用</div>
-        <h3>先选一本课本</h3>
-        <p>小学、初中、高中、大学，2000+ 册教材，免费打开。</p>
-        <span class="go">去教材库挑一本 →</span>
-      </a>`}
+      <div class="card picker-card" id="pickerCard"></div>`}
 
       <div class="card goal-card">
-        <div class="ring">
-          <svg viewBox="0 0 86 86">
-            <circle class="rbg" cx="43" cy="43" r="38" fill="none" stroke-width="8"/>
-            <circle class="rfg" cx="43" cy="43" r="38" fill="none" stroke-width="8" stroke-linecap="round"
-              stroke-dasharray="${circ}" stroke-dashoffset="${circ * (1 - pct)}"/>
-          </svg>
-          <div class="ring-label">${stats.today_practice || 0}<span class="tiny muted">/${goal}</span></div>
-        </div>
-        <div class="grow">
-          <h3>今日练习</h3>
-          <p>${pct >= 1 ? "今天的目标完成了，可以再做几道挑战题。" : `再做 ${Math.max(0, goal - (stats.today_practice || 0))} 道题就达标。`}</p>
-          <div class="row" style="margin-top:10px">
-            <a class="btn primary" style="padding:8px 14px;font-size:13px" href="${cb ? `#/practice/${cb.id}` : "#/catalog"}">去练习</a>
-            <a class="btn ghost" style="padding:8px 14px;font-size:13px" href="#/wrong">看错题</a>
+        <div class="goal-top">
+          <div class="ring">
+            <svg viewBox="0 0 86 86">
+              <circle class="rbg" cx="43" cy="43" r="38" fill="none" stroke-width="8"/>
+              <circle class="rfg" cx="43" cy="43" r="38" fill="none" stroke-width="8" stroke-linecap="round"
+                stroke-dasharray="${circ}" stroke-dashoffset="${circ * (1 - pct)}"/>
+            </svg>
+            <div class="ring-label">${stats.today_practice || 0}<span class="tiny muted">/${goal}</span></div>
           </div>
+          <div class="grow">
+            <h3>今日练习</h3>
+            <p>${pct >= 1 ? "今天的目标完成了，可以再做几道挑战题。" : `再做 ${Math.max(0, goal - (stats.today_practice || 0))} 道题就达标。`}</p>
+            <div class="row" style="margin-top:10px">
+              <a class="btn primary" style="padding:8px 14px;font-size:13px" href="${cb ? `#/practice/${cb.id}` : "#/catalog"}">去练习</a>
+              <a class="btn ghost" style="padding:8px 14px;font-size:13px" href="#/wrong">看错题</a>
+            </div>
+          </div>
+        </div>
+        <div class="today-log">
+          <div class="today-log-head">
+            <b>今天的练习记录</b>
+            <span class="tiny muted">${stats.today_sets ? `今天 ${stats.today_sets} 次` : ""}</span>
+          </div>
+          ${records.length ? records.map((r) => `
+            <a class="today-item" href="#/practice/${r.book_id}/${r.chapter_id}">
+              <span class="time">${timeHM(r.created_at)}</span>
+              <span class="grow">
+                <b>${esc(r.chapter_title || "练习")}</b>
+                <small>${r.score} 对 / ${r.total} 题</small>
+              </span>
+              <span class="arrow">›</span>
+            </a>`).join("") : `<p class="tiny muted" style="margin:8px 0 0">今天还没练。读完一节，做几道题，记录会出现在这里。</p>`}
         </div>
       </div>
 
@@ -348,6 +524,7 @@
 
       <p class="tiny muted center" style="margin-top:26px">教材索引来自开源项目 TapXWorld/ChinaTextbook · 仅供个人学习</p>
     `;
+    if (!cb) renderPicker();
   }
 
   /* ---------- 教材库 ---------- */

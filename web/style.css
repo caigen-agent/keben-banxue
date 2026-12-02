@@ -161,7 +161,12 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   border-radius: 999px; padding: 8px 14px; font-size: 13px; color: #fff;
 }
 
-.goal-card { display: flex; align-items: center; gap: 18px; margin-top: 14px; }
+.picker-card { margin-top: 18px; }
+.picker-card .tag { font-size: 11px; letter-spacing: .18em; color: var(--muted); }
+.picker-card h3 { font-family: var(--serif); font-size: 20px; margin: 7px 0 3px; }
+
+.goal-card { display: block; margin-top: 14px; }
+.goal-top { display: flex; align-items: center; gap: 18px; }
 .ring { position: relative; width: 86px; height: 86px; flex: none; }
 .ring svg { width: 86px; height: 86px; transform: rotate(-90deg); }
 .ring .rbg { stroke: var(--paper-deep); }
@@ -169,6 +174,16 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .ring-label { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 700; font-family: var(--serif); font-size: 19px; }
 .goal-card h3 { margin: 0 0 4px; font-size: 16px; }
 .goal-card p { margin: 0; font-size: 12.5px; color: var(--muted); }
+
+.today-log { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.today-log-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 13px; margin-bottom: 4px; }
+.today-item { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px dashed var(--line); }
+.today-item:last-child { border-bottom: 0; }
+.today-item .time { width: 36px; flex: none; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.today-item .grow { min-width: 0; }
+.today-item b { display: block; font-size: 13px; font-weight: 600; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.today-item small { display: block; color: var(--muted); font-size: 11px; margin-top: 1px; }
+.today-item .arrow { color: var(--muted); font-size: 17px; }
 
 .quick-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
 .quick {

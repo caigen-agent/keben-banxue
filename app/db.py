@@ -470,6 +470,10 @@ def stats(uid: int) -> dict:
                           (uid,)).fetchone()["n"]
         recent = c.execute("SELECT * FROM attempts WHERE user_id=? ORDER BY id DESC LIMIT 5",
                            (uid,)).fetchall()
+        today_records = c.execute(
+            "SELECT id, book_id, chapter_id, chapter_title, score, total, created_at "
+            "FROM attempts WHERE user_id=? AND created_at LIKE ? ORDER BY id DESC LIMIT 10",
+            (uid, today + "%")).fetchall()
         kp = c.execute("SELECT knowledge_point, COUNT(*) n FROM wrong_book "
                        "WHERE user_id=? AND mastered=0 GROUP BY knowledge_point "
                        "ORDER BY n DESC LIMIT 8", (uid,)).fetchall()
@@ -496,6 +500,7 @@ def stats(uid: int) -> dict:
         "streak": streak,
         "wrong_count": wrong,
         "recent": [dict(r) for r in recent],
+        "today_records": [dict(r) for r in today_records],
         "weak_points": [dict(r) for r in kp],
         "week": [{"date": r["d"], "score": r["s"] or 0, "total": r["t"] or 0} for r in week],
     }
