@@ -145,8 +145,9 @@ def logout(request: Request):
 
 @app.get("/api/auth/status")
 def auth_status():
-    """登录页需要的信息：是否要邀请码、有没有账号。不含任何用户数据。"""
-    return {"invite_required": bool(INVITE_CODE), "registered": db.count_users() > 0}
+    """登录页需要的信息：是否要邀请码、有没有账号、数据存哪。不含任何用户数据。"""
+    return {"invite_required": bool(INVITE_CODE), "registered": db.count_users() > 0,
+            "storage": "postgres" if db.IS_PG else "sqlite"}
 
 
 @app.get("/api/auth/me")
