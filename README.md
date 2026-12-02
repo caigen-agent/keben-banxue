@@ -1,0 +1,89 @@
+# 课本伴学
+
+一个在本机运行的中国学生教材学习与练习 Agent。教材来自开源项目 [TapXWorld/ChinaTextbook](https://github.com/TapXWorld/ChinaTextbook)，共 2000 多册，覆盖小学、初中、高中和大学。打开网页就能按章节读课本、让 AI 出题、自动批改、收集错题，并查看自己的薄弱知识点。
+
+## 能做什么
+
+- **教材库**：按学段、学科、出版社筛选，含中考真题与答案。
+- **按需下载**：教材只在第一次打开时从 GitHub 下载，目录与文字抽取后缓存在本地，之后秒开；拆分 PDF 自动合并。
+- **章节阅读**：按课本目录切章，逐页翻看原版页面，可跳转原 PDF。
+- **AI 出题**：按章节原文出选择题、填空题、判断题、简答题，先出题再独立作答校验，降低答案错误。
+- **智能批改**：客观题精确判定，填空和简答由 AI 按参考答案评分，给出逐题解析。
+- **错题本**：错题自动归档，标记「已弄懂」后移出待复习。
+- **问老师**：贴着当前章节原文回答，可调用工具读取其他章节，不脱离课本乱讲。
+- **知识卡片**：把一节教材整理成要点、例子和易错点。
+- **学情统计**：今日练习、连续天数、正确率、薄弱知识点。
+- **本地优先**：学习记录存在本机 SQLite，AI Key 存在本机 `data/config.json`（权限 600），不上传。
+
+## 快速开始
+
+```bash
+./run.sh
+```
+
+首次运行会自动建虚拟环境、装依赖，然后打开 <http://127.0.0.1:8000>。8000 被占用时会自动顺延到下一个空闲端口，以终端输出的地址为准。
+
+也可以手动启动：
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --port 8000
+```
+
+## 配置 AI
+
+出题、批改、问答需要一个大模型接口。进入网页「我的 → AI 设置」，选服务商并填 API Key：
+
+| 服务商 | 默认接口 | 默认模型 |
+|---|---|---|
+| DeepSeek（推荐） | `https://api.deepseek.com` | `deepseek-chat` |
+| 通义千问 | 阿里云百炼兼容接口 | `qwen-plus` |
+| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| Claude | `https://api.anthropic.com` | `claude-sonnet-5-5` |
+| 本地 Ollama | `http://localhost:11434/v1` | `qwen2.5:7b` |
+
+也可以用环境变量提供 Key，省去写文件：
+
+```bash
+export DEEPSEEK_API_KEY=sk-...
+```
+
+不配置也能正常浏览、下载、阅读教材，只是出题、批改、问答会提示去设置。
+
+## 目录结构
+
+```
+app/
+  main.py      FastAPI 路由
+  catalog.py   教材目录检索
+  books.py     下载、拆分合并、PDF 抽取、章节切分、页面渲染
+  agent.py     出题、校验、批改、问答、知识卡片
+  llm.py       OpenAI / Anthropic 兼容调用
+  db.py        SQLite：档案、练习、错题、聊天、事件
+web/           原生 HTML/CSS/JS，无构建步骤
+scripts/
+  build_catalog.py  从 GitHub 重建教材目录
+data/          目录、教材、抽取结果、页面缓存、学习数据
+tests/         pytest
+```
+
+教材目录已生成在 `data/catalog.json`。需要更新书单时，在「我的 → 更新教材目录」点一下，或运行：
+
+```bash
+.venv/bin/python scripts/build_catalog.py
+```
+
+## 测试
+
+```bash
+.venv/bin/python -m pytest
+```
+
+## 版权与边界
+
+- 教材版权归各原出版单位所有。本工具只提供本地索引和阅读，**仅供个人学习使用，请勿商用或再分发教材文件**。
+- 教材仓库无 License，使用时请遵守原项目说明与所在地法律。
+- AI 生成的题目和讲解可能有错。重要考试请以课本和老师为准；发现错题可在结果页对照解析。
+- 扫描版页面可能抽不出文字，这类章节暂时无法出题，换一章即可。

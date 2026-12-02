@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.claude/
+.DS_Store
+data/books/
+data/downloads/
+data/extracted/
+data/pages/
+data/notes/
+data/study.db*
+data/config.json
