@@ -159,7 +159,7 @@
     document.body.classList.toggle("immersive", page === "learn");
     document.querySelectorAll(".tabbar a").forEach((a) => {
       const t = a.dataset.tab;
-      a.classList.toggle("active", t === page || (page === "book" && t === "catalog") || (page === "learn" && t === "catalog") || (page === "result" && t === "practice") || (page === "wrong" && t === "me"));
+      a.classList.toggle("active", t === page || (page === "book" && t === "catalog") || (page === "learn" && t === "catalog") || (page === "result" && t === "practice") || (page === "wrong" && t === "me") || (page === "users" && t === "me"));
     });
     view.innerHTML = `<div class="empty"><div class="spinner"></div></div>`;
     try {
@@ -185,6 +185,7 @@
       }
       if (page === "result") return renderResult();
       if (page === "me") return renderMe();
+      if (page === "users") return renderUsers();
       if (page === "wrong") return renderWrong();
       if (page === "settings") return renderSettings();
       location.hash = "#/home";
@@ -933,6 +934,46 @@
     });
   }
 
+  /* ---------- 用户列表（管理员） ---------- */
+  function fmtWhen(s) {
+    if (!s) return "—";
+    const d = new Date(s);
+    if (Number.isNaN(d.getTime())) return s;
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  async function renderUsers() {
+    if (S.user?.role !== "admin") {
+      toast("只有管理员能查看用户列表");
+      location.hash = "#/me";
+      return;
+    }
+    const data = await api("/api/admin/users");
+    const items = data.items || [];
+    const admins = items.filter((u) => u.role === "admin").length;
+    const active = items.filter((u) => (u.attempts || 0) > 0).length;
+    view.innerHTML = `
+      <div class="page-head"><h1>用户列表</h1><p>共 ${items.length} 位注册用户 · 仅管理员可见</p></div>
+      <div class="stat-grid">
+        <div class="stat"><b>${items.length}</b><span>注册用户</span></div>
+        <div class="stat"><b>${admins}</b><span>管理员</span></div>
+        <div class="stat"><b>${active}</b><span>做过题</span></div>
+      </div>
+      <div class="section-title"><h2>全部账号</h2><a href="#/me">返回</a></div>
+      ${items.length ? items.map((u) => `
+        <div class="card" style="margin-bottom:10px">
+          <div class="row" style="align-items:center;gap:8px">
+            <b>${esc(u.username)}</b>
+            ${u.role === "admin" ? '<span class="pill red">管理员</span>' : '<span class="pill">用户</span>'}
+            <span class="tiny muted" style="margin-left:auto">#${u.id}</span>
+          </div>
+          <p class="small" style="margin:6px 0 2px">${esc(u.nickname || "同学")}${u.grade ? " · " + esc(u.grade) : ""}</p>
+          <p class="tiny muted" style="margin:0">注册 ${fmtWhen(u.created_at)} · 最近登录 ${u.last_login ? fmtWhen(u.last_login) : "还没有"} · 做题 ${u.attempts || 0} · 待复习 ${u.wrong_open || 0}</p>
+        </div>`).join("") : `<div class="empty"><p>还没有注册用户。</p></div>`}
+    `;
+  }
+
   /* ---------- 我的 ---------- */
   function renderMe() {
     const st = S.stats || {};
@@ -968,6 +1009,10 @@
         <div class="menu-item static">
           <span class="mi">⚙</span><span><b>AI 模型</b><small>${aiReady() ? "由管理员配置，已可用" : "等待管理员配置"}</small></span>
         </div>`}
+        ${isAdmin ? `
+        <button class="menu-item" onclick="location.hash='#/users'">
+          <span class="mi">👥</span><span><b>用户列表</b><small>查看已注册账号与使用情况</small></span><span class="arrow">›</span>
+        </button>` : ""}
         <button class="menu-item" id="reloadCatalog">
           <span class="mi">↻</span><span><b>更新教材目录</b><small>从 GitHub 重新拉取最新书单</small></span><span class="arrow">›</span>
         </button>

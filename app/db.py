@@ -238,6 +238,19 @@ def count_users() -> int:
         return int(c.execute("SELECT COUNT(*) n FROM users").fetchone()["n"])
 
 
+def list_users() -> list[dict]:
+    """管理员用户列表：只取账号资料与使用概况，不含密码哈希和盐。"""
+    with conn() as c:
+        rows = c.execute(
+            "SELECT u.id, u.username, u.nickname, u.grade, u.role, u.created_at, "
+            "(SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login, "
+            "(SELECT COUNT(*) FROM attempts a WHERE a.user_id = u.id) AS attempts, "
+            "(SELECT COUNT(*) FROM wrong_book w WHERE w.user_id = u.id AND w.mastered = 0) AS wrong_open "
+            "FROM users u ORDER BY u.id"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def update_password(uid: int, password_hash: str, salt: str) -> None:
     with _lock, conn() as c:
         c.execute("UPDATE users SET password_hash=?, salt=? WHERE id=?",

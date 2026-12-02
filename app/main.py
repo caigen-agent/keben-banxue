@@ -170,6 +170,15 @@ def change_password(body: PasswordBody, request: Request, user: dict = Depends(c
     return {"ok": True}
 
 
+@app.get("/api/admin/users")
+def admin_users(user: dict = Depends(current_user)):
+    """管理员查看注册用户概况。不返回密码哈希、盐等敏感字段。"""
+    if user["role"] != "admin":
+        raise HTTPException(403, "只有管理员能查看用户列表")
+    items = db.list_users()
+    return {"items": items, "total": len(items)}
+
+
 # ---------- 教材 ----------
 
 @app.get("/api/bootstrap")

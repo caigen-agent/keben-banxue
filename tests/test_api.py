@@ -62,6 +62,29 @@ def test_register_login_logout():
     assert reg.get("/api/auth/me").status_code == 401
 
 
+def test_admin_lists_users_without_secrets(client):
+    TestClient(app).post("/api/auth/register", json={"username": "listed", "password": "secret123"})
+    r = client.get("/api/admin/users")
+    assert r.status_code == 200
+    items = r.json()["items"]
+    names = {u["username"] for u in items}
+    assert {"tester", "listed"} <= names
+    tester = next(u for u in items if u["username"] == "tester")
+    assert tester["role"] == "admin"
+    assert tester["created_at"]
+    assert isinstance(tester["attempts"], int)
+    assert isinstance(tester["wrong_open"], int)
+    for u in items:
+        assert "password_hash" not in u and "salt" not in u
+
+
+def test_non_admin_cannot_list_users():
+    reg = TestClient(app)
+    reg.post("/api/auth/register", json={"username": "curious", "password": "secret123"})
+    r = reg.get("/api/admin/users")
+    assert r.status_code == 403
+
+
 def test_bootstrap(client):
     r = client.get("/api/bootstrap")
     assert r.status_code == 200
