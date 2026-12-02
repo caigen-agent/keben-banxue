@@ -1,6 +1,6 @@
 # 课本伴学
 
-一个在本机运行的中国学生教材学习与练习 Agent。教材来自开源项目 [TapXWorld/ChinaTextbook](https://github.com/TapXWorld/ChinaTextbook)，共 2000 多册，覆盖小学、初中、高中和大学。打开网页就能按章节读课本、让 AI 出题、自动批改、收集错题，并查看自己的薄弱知识点。
+一个在本机运行的中国学生教材学习与练习 Agent。在线试用：<https://keben-banxue.onrender.com>（免费实例，闲置会休眠，首次打开需等半分钟左右）。教材来自开源项目 [TapXWorld/ChinaTextbook](https://github.com/TapXWorld/ChinaTextbook)，共 2000 多册，覆盖小学、初中、高中和大学。打开网页就能按章节读课本、让 AI 出题、自动批改、收集错题，并查看自己的薄弱知识点。
 
 ## 能做什么
 
