@@ -135,6 +135,7 @@
     } catch (e) {
       if (e.data?.needs_login) {
         S.user = null;
+        try { S.boot = { ...(S.boot || {}), ...(await api("/api/auth/status")) }; } catch { /* 忽略 */ }
         renderAuth();
         return;
       }
@@ -218,7 +219,7 @@
           ${register ? `<div class="field"><label>确认密码</label><input id="auPass2" type="password" autocomplete="new-password" maxlength="64"></div>` : ""}
           ${register && invite ? `<div class="field"><label>邀请码</label><input id="auInvite" maxlength="40" placeholder="向管理员索取"></div>` : ""}
           <button class="btn primary block lg" id="auGo" style="margin-top:18px">${register ? "注册并开始" : "登录"}</button>
-          <p class="tiny muted center" style="margin:14px 0 0">${register ? "第一个注册的账号是管理员，负责填写 AI 设置。" : ""}</p>
+          <p class="tiny muted center" style="margin:14px 0 0">${register && !S.boot?.registered ? "第一个注册的账号是管理员，负责填写 AI 设置。" : ""}</p>
         </div>
         <p class="tiny muted center" style="margin-top:20px">教材索引来自开源项目 TapXWorld/ChinaTextbook · 仅供个人学习</p>
       </section>`;

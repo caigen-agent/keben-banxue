@@ -31,6 +31,14 @@ def test_requires_login(anon):
     assert r.json()["needs_login"] is True
 
 
+def test_auth_status_is_public(anon):
+    r = anon.get("/api/auth/status")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["registered"] is True
+    assert "invite_required" in data
+
+
 def test_register_login_logout():
     reg = TestClient(app)
     r = reg.post("/api/auth/register", json={"username": "second", "password": "secret123"})

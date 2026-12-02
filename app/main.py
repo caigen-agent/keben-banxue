@@ -143,6 +143,12 @@ def logout(request: Request):
     return resp
 
 
+@app.get("/api/auth/status")
+def auth_status():
+    """登录页需要的信息：是否要邀请码、有没有账号。不含任何用户数据。"""
+    return {"invite_required": bool(INVITE_CODE), "registered": db.count_users() > 0}
+
+
 @app.get("/api/auth/me")
 def me(user: dict = Depends(current_user)):
     return {"user": db.public_user(user)}
