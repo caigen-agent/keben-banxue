@@ -3,23 +3,28 @@ from __future__ import annotations
 import base64
 import hmac
 import os
+import re
 import time
-from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import agent, books, catalog, db
+from .auth import COOKIE_NAME, SESSION_DAYS, hash_password, new_token, verify_password
 from .config import PROVIDER_PRESETS, WEB_DIR, llm_settings, update_llm
 from .llm import LLMError, NotConfigured, chat as llm_chat, current_settings
 
-app = FastAPI(title="课本伴学", version="1.0")
+app = FastAPI(title="课本伴学", version="1.1")
 db.init()
 
 ACCESS_USER = os.environ.get("KEBEN_ACCESS_USER", "keben")
 ACCESS_PASSWORD = os.environ.get("KEBEN_ACCESS_PASSWORD", "")
+INVITE_CODE = os.environ.get("KEBEN_INVITE_CODE", "")
+
+USERNAME_RE = re.compile(r"[A-Za-z0-9_一-龥]{2,20}")
 
 
 @app.middleware("http")
@@ -40,6 +45,15 @@ async def require_access(request: Request, call_next):
                     headers={"WWW-Authenticate": 'Basic realm="Keben"'})
 
 
+class NeedsLogin(Exception):
+    pass
+
+
+@app.exception_handler(NeedsLogin)
+async def _needs_login(_: Request, exc: NeedsLogin):
+    return JSONResponse({"error": "请先登录", "needs_login": True}, status_code=401)
+
+
 @app.exception_handler(NotConfigured)
 async def _not_configured(_: Request, exc: NotConfigured):
     return JSONResponse({"error": str(exc), "needs_setup": True}, status_code=409)
@@ -53,6 +67,137 @@ async def _llm_error(_: Request, exc: LLMError):
 @app.exception_handler(KeyError)
 async def _key_error(_: Request, exc: KeyError):
     return JSONResponse({"error": str(exc).strip("'")}, status_code=404)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(_: Request, exc: StarletteHTTPException):
+    return JSONResponse({"error": str(exc.detail)}, status_code=exc.status_code,
+                        headers=getattr(exc, "headers", None))
+
+
+def current_user(request: Request) -> dict:
+    token = request.cookies.get(COOKIE_NAME, "")
+    user = db.session_user(token) if token else None
+    if not user:
+        raise NeedsLogin()
+    return user
+
+
+def _set_session(resp: Response, token: str, request: Request) -> None:
+    resp.set_cookie(COOKIE_NAME, token, max_age=SESSION_DAYS * 86400, httponly=True,
+                    samesite="lax", secure=request.url.scheme == "https", path="/")
+
+
+# ---------- 登录与账号 ----------
+
+class RegisterBody(BaseModel):
+    username: str = Field(min_length=2, max_length=20)
+    password: str = Field(min_length=6, max_length=64)
+    nickname: str = ""
+    invite_code: str = ""
+
+
+@app.post("/api/auth/register")
+def register(body: RegisterBody, request: Request):
+    if INVITE_CODE and body.invite_code.strip() != INVITE_CODE:
+        raise HTTPException(400, "邀请码不正确")
+    username = body.username.strip()
+    if not USERNAME_RE.fullmatch(username):
+        raise HTTPException(400, "用户名可用中文、字母、数字、下划线，2–20 位")
+    if db.get_user_by_username(username):
+        raise HTTPException(409, "这个用户名已经被注册了")
+    salt, digest = hash_password(body.password)
+    role = "admin" if db.count_users() == 0 else "user"
+    user = db.create_user(username, digest, salt, body.nickname.strip() or username, role)
+    token = new_token()
+    db.create_session(token, user["id"])
+    resp = JSONResponse({"user": db.public_user(user)})
+    _set_session(resp, token, request)
+    return resp
+
+
+class LoginBody(BaseModel):
+    username: str = Field(min_length=1, max_length=20)
+    password: str = Field(min_length=1, max_length=64)
+
+
+@app.post("/api/auth/login")
+def login(body: LoginBody, request: Request):
+    user = db.get_user_by_username(body.username.strip())
+    if not user or not verify_password(body.password, user["salt"], user["password_hash"]):
+        raise HTTPException(400, "用户名或密码不对")
+    token = new_token()
+    db.create_session(token, user["id"])
+    resp = JSONResponse({"user": db.public_user(user)})
+    _set_session(resp, token, request)
+    return resp
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request):
+    token = request.cookies.get(COOKIE_NAME, "")
+    if token:
+        db.delete_session(token)
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(COOKIE_NAME, path="/")
+    return resp
+
+
+@app.get("/api/auth/me")
+def me(user: dict = Depends(current_user)):
+    return {"user": db.public_user(user)}
+
+
+class PasswordBody(BaseModel):
+    old_password: str = Field(min_length=1, max_length=64)
+    new_password: str = Field(min_length=6, max_length=64)
+
+
+@app.post("/api/auth/password")
+def change_password(body: PasswordBody, request: Request, user: dict = Depends(current_user)):
+    if not verify_password(body.old_password, user["salt"], user["password_hash"]):
+        raise HTTPException(400, "原密码不对")
+    salt, digest = hash_password(body.new_password)
+    db.update_password(user["id"], digest, salt)
+    db.delete_user_sessions(user["id"], keep=request.cookies.get(COOKIE_NAME, ""))
+    return {"ok": True}
+
+
+# ---------- 教材 ----------
+
+@app.get("/api/bootstrap")
+def bootstrap(user: dict = Depends(current_user)):
+    profile = db.get_profile(user["id"])
+    current = None
+    if profile.get("current_book"):
+        try:
+            current = books.public_meta(profile["current_book"])
+        except Exception:
+            current = None
+    return {
+        "meta": catalog.meta(),
+        "profile": profile,
+        "user": db.public_user(user),
+        "current_book": current,
+        "stats": db.stats(user["id"]),
+        "llm": llm_settings(),
+        "ready": current_settings()["ready"],
+        "invite_required": bool(INVITE_CODE),
+    }
+
+
+@app.get("/api/catalog")
+def get_catalog(stage: str = "", subject: str = "", publisher: str = "",
+                q: str = "", type: str = "textbook", limit: int = 300,
+                user: dict = Depends(current_user)):
+    items = catalog.search(stage, subject, publisher, q, type, min(limit, 500))
+    slim = [{k: b.get(k, "") for k in ("id", "title", "stage", "subject", "publisher", "grade", "volume", "size", "split", "type")} for b in items]
+    return {"items": slim, "total": len(slim)}
+
+
+@app.get("/api/catalog/exams")
+def get_exams(user: dict = Depends(current_user)):
+    return {"groups": catalog.exam_groups()}
 
 
 def _book_or_404(book_id: str) -> dict:
@@ -69,56 +214,20 @@ def _ready_or_409(book_id: str) -> dict:
     return book
 
 
-@app.get("/api/bootstrap")
-def bootstrap():
-    profile = db.get_profile()
-    current = None
-    if profile.get("current_book"):
-        try:
-            current = books.public_meta(profile["current_book"])
-        except Exception:
-            current = None
-    return {
-        "meta": catalog.meta(),
-        "profile": profile,
-        "current_book": current,
-        "stats": db.stats(),
-        "llm": llm_settings(),
-        "ready": current_settings()["ready"],
-    }
-
-
-@app.get("/api/catalog")
-def get_catalog(stage: str = "", subject: str = "", publisher: str = "",
-                q: str = "", type: str = "textbook", limit: int = 300):
-    items = catalog.search(stage, subject, publisher, q, type, min(limit, 500))
-    slim = [{k: b.get(k, "") for k in ("id", "title", "stage", "subject", "publisher", "grade", "volume", "size", "split", "type")} for b in items]
-    return {"items": slim, "total": len(slim)}
-
-
-@app.get("/api/catalog/exams")
-def get_exams():
-    return {"groups": catalog.exam_groups()}
-
-
 @app.get("/api/books/{book_id}")
-def get_book(book_id: str):
+def get_book(book_id: str, user: dict = Depends(current_user)):
     _book_or_404(book_id)
     return books.public_meta(book_id)
 
 
-class PrepareBody(BaseModel):
-    pass
-
-
 @app.post("/api/books/{book_id}/prepare")
-def prepare_book(book_id: str):
+def prepare_book(book_id: str, user: dict = Depends(current_user)):
     _book_or_404(book_id)
     return books.start_prepare(book_id)
 
 
 @app.get("/api/jobs/{job_id}")
-def get_job(job_id: str):
+def get_job(job_id: str, user: dict = Depends(current_user)):
     job = books.job_status(job_id)
     if not job:
         raise HTTPException(404, "任务不存在")
@@ -126,7 +235,7 @@ def get_job(job_id: str):
 
 
 @app.get("/api/books/{book_id}/chapters/{chapter_id}")
-def get_chapter(book_id: str, chapter_id: str):
+def get_chapter(book_id: str, chapter_id: str, user: dict = Depends(current_user)):
     got = books.chapter(book_id, chapter_id)
     if not got:
         raise HTTPException(404, "章节不存在，或教材尚未准备")
@@ -136,7 +245,7 @@ def get_chapter(book_id: str, chapter_id: str):
 
 
 @app.get("/api/books/{book_id}/page/{page_no}")
-def get_page(book_id: str, page_no: int):
+def get_page(book_id: str, page_no: int, user: dict = Depends(current_user)):
     try:
         data = books.page_image(book_id, page_no)
     except FileNotFoundError as exc:
@@ -148,12 +257,14 @@ def get_page(book_id: str, page_no: int):
 
 
 @app.get("/api/books/{book_id}/pdf")
-def get_pdf(book_id: str):
+def get_pdf(book_id: str, user: dict = Depends(current_user)):
     path = books.pdf_path(book_id)
     if not path.exists():
         raise HTTPException(409, "PDF 尚未下载")
     return FileResponse(path, media_type="application/pdf", filename=f"{book_id}.pdf")
 
+
+# ---------- 学习记录 ----------
 
 class ProfileBody(BaseModel):
     nickname: str | None = None
@@ -163,13 +274,14 @@ class ProfileBody(BaseModel):
 
 
 @app.post("/api/profile")
-def set_profile(body: ProfileBody):
-    return db.update_profile(**{k: v for k, v in body.model_dump().items() if v is not None})
+def set_profile(body: ProfileBody, user: dict = Depends(current_user)):
+    return db.update_profile(user["id"], **{k: v for k, v in body.model_dump().items()
+                                            if v is not None})
 
 
 @app.get("/api/stats")
-def get_stats():
-    return db.stats()
+def get_stats(user: dict = Depends(current_user)):
+    return db.stats(user["id"])
 
 
 class QuizBody(BaseModel):
@@ -181,13 +293,13 @@ class QuizBody(BaseModel):
 
 
 @app.post("/api/quiz")
-def make_quiz(body: QuizBody):
+def make_quiz(body: QuizBody, user: dict = Depends(current_user)):
     book = _ready_or_409(body.book_id)
     got = books.chapter(body.book_id, body.chapter_id)
     if not got:
         raise HTTPException(404, "章节不存在")
     _, ch = got
-    return agent.generate_quiz(book, ch, body.count, body.types, body.difficulty)
+    return agent.generate_quiz(book, ch, body.count, body.types, body.difficulty, user["id"])
 
 
 class GradeBody(BaseModel):
@@ -195,11 +307,11 @@ class GradeBody(BaseModel):
 
 
 @app.post("/api/quiz/{quiz_id}/grade")
-def grade_quiz(quiz_id: str, body: GradeBody):
-    quiz = db.get_quiz(quiz_id)
+def grade_quiz(quiz_id: str, body: GradeBody, user: dict = Depends(current_user)):
+    quiz = db.get_quiz(quiz_id, user["id"])
     if not quiz:
         raise HTTPException(404, "这份练习不存在")
-    return agent.grade_quiz(quiz, body.answers)
+    return agent.grade_quiz(quiz, body.answers, user["id"])
 
 
 class ChatBody(BaseModel):
@@ -210,13 +322,15 @@ class ChatBody(BaseModel):
 
 
 @app.post("/api/chat")
-def ask_teacher(body: ChatBody):
+def ask_teacher(body: ChatBody, user: dict = Depends(current_user)):
     book = _ready_or_409(body.book_id)
     got = books.chapter(body.book_id, body.chapter_id)
     if not got:
         raise HTTPException(404, "章节不存在")
     _, ch = got
-    return agent.ask(book, ch, body.message.strip(), body.chat_id)
+    if body.chat_id and not db.own_chat(user["id"], body.chat_id):
+        raise HTTPException(404, "这段对话不存在")
+    return agent.ask(book, ch, body.message.strip(), body.chat_id, user["id"])
 
 
 class ExplainBody(BaseModel):
@@ -225,30 +339,30 @@ class ExplainBody(BaseModel):
 
 
 @app.post("/api/explain")
-def explain(body: ExplainBody):
+def explain(body: ExplainBody, user: dict = Depends(current_user)):
     book = _ready_or_409(body.book_id)
     got = books.chapter(body.book_id, body.chapter_id)
     if not got:
         raise HTTPException(404, "章节不存在")
     _, ch = got
-    return agent.explain_chapter(book, ch)
+    return agent.explain_chapter(book, ch, user["id"])
 
 
 @app.get("/api/wrongbook")
-def wrongbook(mastered: int = 0):
-    return {"items": db.list_wrong(mastered)}
+def wrongbook(mastered: int = 0, user: dict = Depends(current_user)):
+    return {"items": db.list_wrong(user["id"], mastered)}
 
 
 @app.post("/api/wrongbook/{wid}/mastered")
-def mastered(wid: int):
-    db.mark_mastered(wid)
+def mastered(wid: int, user: dict = Depends(current_user)):
+    db.mark_mastered(user["id"], wid)
     return {"ok": True}
 
 
 @app.get("/api/settings/llm")
-def get_llm_settings():
+def get_llm_settings(user: dict = Depends(current_user)):
     return {"settings": llm_settings(), "ready": current_settings()["ready"],
-            "presets": PROVIDER_PRESETS}
+            "presets": PROVIDER_PRESETS, "can_edit": user["role"] == "admin"}
 
 
 class LLMBody(BaseModel):
@@ -260,13 +374,17 @@ class LLMBody(BaseModel):
 
 
 @app.post("/api/settings/llm")
-def save_llm(body: LLMBody):
+def save_llm(body: LLMBody, user: dict = Depends(current_user)):
+    if user["role"] != "admin":
+        raise HTTPException(403, "AI 设置只能由管理员修改")
     settings = update_llm(body.provider, body.kind, body.base_url, body.model, body.api_key)
     return {"settings": settings, "ready": current_settings()["ready"]}
 
 
 @app.post("/api/settings/llm/test")
-def test_llm():
+def test_llm(user: dict = Depends(current_user)):
+    if user["role"] != "admin":
+        raise HTTPException(403, "AI 设置只能由管理员操作")
     t0 = time.time()
     resp = llm_chat([{"role": "user", "content": "只回复两个字：正常"}], temperature=0, max_tokens=20)
     return {"ok": True, "reply": resp.content[:50], "ms": int((time.time() - t0) * 1000)}

@@ -34,7 +34,7 @@ def _type_rule(types: list[str]) -> str:
 
 
 def generate_quiz(book: dict, ch: dict, count: int = 5, types: list[str] | None = None,
-                  difficulty: int = 2) -> dict:
+                  difficulty: int = 2, uid: int = 0) -> dict:
     types = types or ["choice", "fill", "judge"]
     count = max(1, min(20, count))
     text = books.chapter_text_for_ai(book["id"], ch["id"])
@@ -75,9 +75,9 @@ def generate_quiz(book: dict, ch: dict, count: int = 5, types: list[str] | None 
 
     verified = _verify_questions(book, ch, questions, text)
     quiz_id = "q" + uuid.uuid4().hex[:12]
-    db.save_quiz(quiz_id, book["id"], ch["id"], ch["title"], questions)
-    db.add_event("quiz_generate", book["id"], ch["id"], {"quiz_id": quiz_id, "count": len(questions),
-                                                         "verified": verified})
+    db.save_quiz(uid, quiz_id, book["id"], ch["id"], ch["title"], questions)
+    db.add_event(uid, "quiz_generate", book["id"], ch["id"], {"quiz_id": quiz_id, "count": len(questions),
+                                                              "verified": verified})
     return {"id": quiz_id, "questions": questions, "chapter_title": ch["title"],
             "verified": verified, "total": len(questions)}
 
@@ -209,7 +209,7 @@ def _norm_judge(s: str) -> str:
     return s
 
 
-def grade_quiz(quiz: dict, answers: dict[str, str]) -> dict:
+def grade_quiz(quiz: dict, answers: dict[str, str], uid: int = 0) -> dict:
     questions = quiz["questions"]
     results = []
     needs_ai = []
@@ -242,11 +242,11 @@ def grade_quiz(quiz: dict, answers: dict[str, str]) -> dict:
         })
     score = sum(1 for d in detail if d["correct"])
     total = len(detail)
-    db.save_attempt(quiz["id"], quiz["book_id"], quiz["chapter_id"], quiz["chapter_title"],
+    db.save_attempt(uid, quiz["id"], quiz["book_id"], quiz["chapter_id"], quiz["chapter_title"],
                     score, total, detail, answers)
     for d in detail:
         if not d["correct"]:
-            db.add_wrong(quiz["book_id"], quiz["chapter_id"], quiz["chapter_title"],
+            db.add_wrong(uid, quiz["book_id"], quiz["chapter_id"], quiz["chapter_title"],
                          d["knowledge_point"], {"stem": d["stem"], "type": d["type"],
                                                "options": d["options"], "explanation": d["explanation"]},
                          d["your_answer"], d["correct_answer"], d["explanation"])
@@ -309,15 +309,15 @@ def chat_tools() -> list[dict]:
     ]
 
 
-def ask(book: dict, ch: dict, message: str, chat_id: str | None = None) -> dict:
+def ask(book: dict, ch: dict, message: str, chat_id: str | None = None, uid: int = 0) -> dict:
     cfg = current_settings()
     if not cfg["ready"]:
         return {"chat_id": chat_id or "", "answer":
                 "我还没有接上 AI 模型。点「我的 → AI 设置」，填一个模型接口（推荐 DeepSeek），就能问我题目了。"
                 "在那之前，你仍然可以看教材、读章节。", "needs_setup": True}
     chat_id = chat_id or "chat" + uuid.uuid4().hex[:10]
-    db.create_chat(chat_id, book["id"], ch["id"])
-    history = db.chat_history(chat_id, 12)
+    db.create_chat(uid, chat_id, book["id"], ch["id"])
+    history = db.chat_history(chat_id, uid, 12)
     db.add_chat_message(chat_id, "user", message)
 
     who = f"{book.get('grade','')}{book.get('subject','')}学生"
@@ -356,7 +356,7 @@ def ask(book: dict, ch: dict, message: str, chat_id: str | None = None) -> dict:
     return {"chat_id": chat_id, "answer": answer}
 
 
-def explain_chapter(book: dict, ch: dict) -> dict:
+def explain_chapter(book: dict, ch: dict, uid: int = 0) -> dict:
     path = NOTES_DIR / f"{book['id']}_{ch['id']}.json"
     if path.exists():
         return json.loads(path.read_text())
@@ -378,5 +378,5 @@ def explain_chapter(book: dict, ch: dict) -> dict:
 ---"""
     data = json_chat(QUIZ_SYSTEM, user, temperature=0.3)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1))
-    db.add_event("explain", book["id"], ch["id"])
+    db.add_event(uid, "explain", book["id"], ch["id"])
     return data

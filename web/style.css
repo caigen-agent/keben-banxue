@@ -475,3 +475,20 @@ body.immersive .view { padding-bottom: 28px; }
   .view { padding: 6px 26px 30px; }
   .subject-grid { grid-template-columns: repeat(6, 1fr); }
 }
+
+/* 登录 / 注册 */
+body.auth .topbar, body.auth .tabbar { display: none; }
+body.auth .app { padding-bottom: 24px; }
+.auth-wrap { max-width: 430px; margin: 0 auto; padding: 8vh 20px 30px; }
+.auth-hero { text-align: center; margin-bottom: 22px; }
+.auth-hero h1 { font-family: var(--serif); font-size: 30px; letter-spacing: .08em; margin: 14px 0 6px; }
+.auth-hero p { margin: 0; color: var(--muted); font-size: 13px; }
+.brand-mark.xl { width: 64px; height: 64px; border-radius: 18px; font-size: 34px; margin: 0 auto; display: grid; }
+.auth-card { padding: 20px; }
+.auth-tabs { display: flex; gap: 6px; background: var(--paper-deep); padding: 4px; border-radius: 13px; }
+.auth-tabs button {
+  flex: 1; border: 0; background: none; padding: 9px 0; border-radius: 10px;
+  font-size: 14px; font-weight: 600; color: var(--muted);
+}
+.auth-tabs button.active { background: var(--card); color: var(--brand-deep); box-shadow: 0 2px 8px rgba(46,42,32,.08); }
+.menu-item.static { cursor: default; }

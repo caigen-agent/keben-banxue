@@ -9,7 +9,8 @@
   const sheetBackdrop = $("#sheetBackdrop");
 
   const S = {
-    boot: null, meta: null, stats: null, profile: null, llm: null,
+    boot: null, user: null, authMode: "login",
+    meta: null, stats: null, profile: null, llm: null,
     currentBook: null,
     stage: "", subject: "", publisher: "",
     catalogItems: [], catalogKey: "",
@@ -67,6 +68,10 @@
       const err = new Error(data.error || `请求失败（${res.status}）`);
       err.status = res.status;
       err.data = data;
+      if (data.needs_login) {
+        S.user = null;
+        renderAuth();
+      }
       throw err;
     }
     return data;
@@ -121,11 +126,19 @@
       const data = await api("/api/bootstrap");
       S.boot = data; S.meta = data.meta; S.stats = data.stats;
       S.profile = data.profile; S.llm = data.llm; S.currentBook = data.current_book;
+      S.user = data.user;
+      document.body.classList.remove("auth");
       if (S.currentBook) {
         S.stage = S.currentBook.stage || S.stage;
         S.subject = S.currentBook.subject || S.subject;
       }
     } catch (e) {
+      if (e.data?.needs_login) {
+        S.user = null;
+        renderAuth();
+        return;
+      }
+      document.body.classList.remove("auth");
       view.innerHTML = `<div class="empty"><div class="em">!</div><p>后端没有启动。请先运行 <b>./run.sh</b>，再刷新页面。</p><p class="tiny">${esc(e.message)}</p></div>`;
       return;
     }
@@ -138,6 +151,7 @@
   window.addEventListener("DOMContentLoaded", boot);
 
   async function route() {
+    if (!S.user) return renderAuth();
     const hash = location.hash || "#/home";
     const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
     const page = parts[0] || "home";
@@ -174,8 +188,81 @@
       if (page === "settings") return renderSettings();
       location.hash = "#/home";
     } catch (e) {
+      if (e.data?.needs_login) return;
       view.innerHTML = `<div class="empty"><div class="em">…</div><p>${esc(e.message)}</p><button class="btn" onclick="location.hash='#/home'">回首页</button></div>`;
     }
+  }
+
+  /* ---------- 登录 / 注册 ---------- */
+  function renderAuth(mode) {
+    S.authMode = mode || S.authMode || "login";
+    const m = S.authMode;
+    const register = m === "register";
+    const invite = !!S.boot?.invite_required;
+    document.body.classList.add("auth");
+    view.innerHTML = `
+      <section class="auth-wrap">
+        <div class="auth-hero">
+          <div class="brand-mark xl">课</div>
+          <h1>课本伴学</h1>
+          <p>登录后，练习、错题和学习进度只属于你的账号。</p>
+        </div>
+        <div class="card auth-card">
+          <div class="auth-tabs">
+            <button data-auth="login" class="${register ? "" : "active"}">登录</button>
+            <button data-auth="register" class="${register ? "active" : ""}">注册</button>
+          </div>
+          <div class="field"><label>用户名</label><input id="auUser" autocomplete="username" maxlength="20" placeholder="${register ? "2–20 位，中文、字母、数字" : "你的用户名"}"></div>
+          ${register ? `<div class="field"><label>昵称（可留空）</label><input id="auNick" maxlength="12" placeholder="例如：小明"></div>` : ""}
+          <div class="field"><label>密码</label><input id="auPass" type="password" autocomplete="${register ? "new-password" : "current-password"}" maxlength="64" placeholder="${register ? "至少 6 位" : "输入密码"}"></div>
+          ${register ? `<div class="field"><label>确认密码</label><input id="auPass2" type="password" autocomplete="new-password" maxlength="64"></div>` : ""}
+          ${register && invite ? `<div class="field"><label>邀请码</label><input id="auInvite" maxlength="40" placeholder="向管理员索取"></div>` : ""}
+          <button class="btn primary block lg" id="auGo" style="margin-top:18px">${register ? "注册并开始" : "登录"}</button>
+          <p class="tiny muted center" style="margin:14px 0 0">${register ? "第一个注册的账号是管理员，负责填写 AI 设置。" : ""}</p>
+        </div>
+        <p class="tiny muted center" style="margin-top:20px">教材索引来自开源项目 TapXWorld/ChinaTextbook · 仅供个人学习</p>
+      </section>`;
+    view.querySelectorAll("[data-auth]").forEach((b) => b.onclick = () => renderAuth(b.dataset.auth));
+    const submit = async () => {
+      const btn = $("#auGo");
+      const username = $("#auUser").value.trim();
+      const password = $("#auPass").value;
+      if (!username || !password) return toast("请填写用户名和密码");
+      if (register && password !== $("#auPass2").value) return toast("两次输入的密码不一致");
+      const body = { username, password };
+      if (register) {
+        body.nickname = $("#auNick").value.trim();
+        if (invite) body.invite_code = $("#auInvite").value.trim();
+      }
+      btn.disabled = true;
+      btn.textContent = register ? "注册中…" : "登录中…";
+      try {
+        const d = await api(register ? "/api/auth/register" : "/api/auth/login", {
+          method: "POST", body: JSON.stringify(body),
+        });
+        S.user = d.user;
+        toast(register ? "注册成功" : "欢迎回来");
+        await boot();
+      } catch (e) {
+        toast(e.message);
+        btn.disabled = false;
+        btn.textContent = register ? "注册并开始" : "登录";
+      }
+    };
+    $("#auGo").onclick = submit;
+    view.querySelectorAll("input").forEach((el) => el.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") submit();
+    }));
+    setTimeout(() => $("#auUser")?.focus(), 50);
+  }
+
+  async function logout() {
+    try { await api("/api/auth/logout", { method: "POST" }); } catch { /* 忽略 */ }
+    S.user = null; S.boot = null; S.profile = null; S.stats = null;
+    S.currentBook = null; S.meta = null; S.chat = { id: null, msgs: [], book: null, chapter: null, busy: false };
+    try { sessionStorage.clear(); } catch { /* 忽略 */ }
+    S.authMode = "login";
+    renderAuth();
   }
 
   /* ---------- 首页 ---------- */
@@ -849,14 +936,17 @@
   function renderMe() {
     const st = S.stats || {};
     const profile = S.profile || {};
+    const user = S.user || {};
+    const isAdmin = user.role === "admin";
     const goal = profile.daily_goal || 10;
     view.innerHTML = `
-      <div class="page-head"><h1>我的</h1><p>学习记录只保存在这台电脑上</p></div>
+      <div class="page-head"><h1>我的</h1><p>学习记录保存在你的账号里，只有你能看到</p></div>
       <div class="card profile-card">
         <div class="avatar">${esc((profile.nickname || "同")[0])}</div>
         <div class="grow">
           <h2>${esc(profile.nickname || "同学")}</h2>
           <p>${profile.grade ? esc(profile.grade) + " · " : ""}每天 ${goal} 道题</p>
+          <p class="tiny muted" style="margin:2px 0 0">账号 ${esc(user.username || "")}${isAdmin ? " · 管理员" : ""}</p>
         </div>
         <button class="btn ghost" id="editProfile" style="padding:8px 12px;font-size:12px">编辑</button>
       </div>
@@ -870,21 +960,41 @@
         <button class="menu-item" onclick="location.hash='#/wrong'">
           <span class="mi">✎</span><span><b>错题本</b><small>${st.wrong_count || 0} 道待复习</small></span><span class="arrow">›</span>
         </button>
+        ${isAdmin ? `
         <button class="menu-item" onclick="location.hash='#/settings'">
           <span class="mi">⚙</span><span><b>AI 设置</b><small>${aiReady() ? "已配置 · " + esc(S.llm.model || "") : "未配置，出题和批改不可用"}</small></span><span class="arrow">›</span>
-        </button>
+        </button>` : `
+        <div class="menu-item static">
+          <span class="mi">⚙</span><span><b>AI 模型</b><small>${aiReady() ? "由管理员配置，已可用" : "等待管理员配置"}</small></span>
+        </div>`}
         <button class="menu-item" id="reloadCatalog">
           <span class="mi">↻</span><span><b>更新教材目录</b><small>从 GitHub 重新拉取最新书单</small></span><span class="arrow">›</span>
         </button>
       </div>
+      <div class="section-title"><h2>账号</h2></div>
+      <div class="menu-list">
+        <button class="menu-item" id="changePassword">
+          <span class="mi">🔒</span><span><b>修改密码</b><small>改完其他设备会自动退出</small></span><span class="arrow">›</span>
+        </button>
+        <button class="menu-item" id="logoutBtn">
+          <span class="mi">↩</span><span><b>退出登录</b><small>换人使用这台设备时点这里</small></span><span class="arrow">›</span>
+        </button>
+      </div>
       <div class="section-title"><h2>关于</h2></div>
       <div class="card">
-        <p class="small" style="margin:0 0 8px">课本伴学是一个本地运行的学习助手：教材文字从 PDF 抽取，出题和批改由你配置的 AI 模型完成。学习数据保存在本机 SQLite，不上传。</p>
-        <p class="tiny muted" style="margin:0">教材索引来自开源项目 <b>TapXWorld/ChinaTextbook</b>（GitHub，8.5 万星）。教材版权归原出版单位所有，本工具仅供个人学习，请勿商用或再分发。</p>
+        <p class="small" style="margin:0 0 8px">课本伴学：教材文字从 PDF 抽取，出题和批改由管理员配置的 AI 模型完成。你的练习、错题和对话只记在自己账号下，看不到别人的数据。</p>
+        <p class="tiny muted" style="margin:0">教材索引来自开源项目 <b>TapXWorld/ChinaTextbook</b>（GitHub）。教材版权归原出版单位所有，本工具仅供个人学习，请勿商用或再分发。</p>
       </div>
-      <p class="tiny muted center" style="margin-top:24px">课本伴学 v1.0 · 人机协作完成</p>
+      <p class="tiny muted center" style="margin-top:24px">课本伴学 v1.1 · 人机协作完成</p>
     `;
     $("#editProfile").onclick = editProfile;
+    $("#changePassword").onclick = changePassword;
+    $("#logoutBtn").onclick = () => {
+      openSheet("退出登录", `<p class="small">退出后需要重新输入账号密码。本机不会保留你的登录状态。</p>
+        <div class="row" style="margin-top:18px"><button class="btn ghost grow" id="logoutCancel">再想想</button><button class="btn accent grow" id="logoutOk">退出登录</button></div>`);
+      $("#logoutCancel").onclick = closeSheet;
+      $("#logoutOk").onclick = () => { closeSheet(); logout(); };
+    };
     $("#reloadCatalog").onclick = async () => {
       showLoading("正在更新目录…", "从 GitHub 读取最新文件列表");
       try {
@@ -923,10 +1033,40 @@
     };
   }
 
+  function changePassword() {
+    openSheet("修改密码", `
+      <div class="field"><label>原密码</label><input id="pwOld" type="password" autocomplete="current-password"></div>
+      <div class="field"><label>新密码</label><input id="pwNew" type="password" autocomplete="new-password" placeholder="至少 6 位"></div>
+      <div class="field"><label>再输一次新密码</label><input id="pwNew2" type="password" autocomplete="new-password"></div>
+      <button class="btn primary block lg" id="pwSave" style="margin-top:18px">保存新密码</button>
+    `);
+    $("#pwSave").onclick = async () => {
+      const oldPw = $("#pwOld").value, newPw = $("#pwNew").value;
+      if (newPw.length < 6) return toast("新密码至少 6 位");
+      if (newPw !== $("#pwNew2").value) return toast("两次输入的新密码不一致");
+      try {
+        await api("/api/auth/password", { method: "POST", body: JSON.stringify({ old_password: oldPw, new_password: newPw }) });
+        closeSheet();
+        toast("密码已修改");
+      } catch (e) { toast(e.message); }
+    };
+  }
+
   /* ---------- AI 设置 ---------- */
   async function renderSettings() {
     const data = await api("/api/settings/llm");
     S.settings = data;
+    if (!data.can_edit) {
+      const st = data.settings || {};
+      view.innerHTML = `
+        <a class="tiny muted" href="#/me" style="display:inline-block;margin:6px 0 12px">‹ 返回</a>
+        <div class="page-head"><h1>AI 模型</h1><p>由管理员统一配置，所有账号共用</p></div>
+        <div class="card" style="background:${data.ready ? "var(--brand-soft)" : "#f6ecd6"};border-color:transparent">
+          <b class="small">${data.ready ? "已连接" : "还没配置"}</b>
+          <p class="tiny muted" style="margin:4px 0 0">${data.ready ? esc(st.model || "") + " · " + esc(st.base_url || "") : "出题、批改和问答要等管理员填好 AI 接口后才能用。教材阅读不受影响。"}</p>
+        </div>`;
+      return;
+    }
     const s = data.settings || {};
     const presets = data.presets || {};
     const current = presets[s.provider] || { label: s.provider, hint: "" };
