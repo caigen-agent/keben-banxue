@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from .config import load_config
+from .config import user_llm_config
 
 TIMEOUT = httpx.Timeout(180.0, connect=20.0)
 
@@ -34,8 +34,9 @@ class LLMResponse:
     raw: dict = field(default_factory=dict)
 
 
-def current_settings() -> dict:
-    llm = load_config()["llm"]
+def current_settings(uid: int = 0) -> dict:
+    """取某个账号自己的模型配置（各账号的 Key 互不共用）。"""
+    llm = user_llm_config(uid)
     kind = llm.get("kind") or "openai"
     base = (llm.get("base_url") or "").rstrip("/")
     model = llm.get("model") or ""
@@ -61,11 +62,11 @@ def _post(url: str, headers: dict, payload: dict) -> dict:
 
 
 def chat(messages: list[dict], system: str = "", tools: list[dict] | None = None,
-         temperature: float = 0.3, max_tokens: int = 4096) -> LLMResponse:
-    """messages 使用 OpenAI 格式；内部自动适配 Anthropic 接口。"""
-    cfg = current_settings()
+         temperature: float = 0.3, max_tokens: int = 4096, uid: int = 0) -> LLMResponse:
+    """messages 使用 OpenAI 格式；内部自动适配 Anthropic 接口。uid 指定用谁的 Key。"""
+    cfg = current_settings(uid)
     if not cfg["ready"]:
-        raise NotConfigured("还没有配置 AI 模型。请在「我的 → AI 设置」里填写接口和 API Key。")
+        raise NotConfigured("还没有配置 AI 模型。请在「我的 → AI 设置」里填写自己的接口和 API Key。")
     if cfg["kind"] == "mock":
         return _mock_response(messages, tools)
     if cfg["kind"] == "anthropic":
@@ -196,11 +197,12 @@ def _extract_json(text: str) -> dict:
     raise LLMError("模型返回的内容不是有效 JSON")
 
 
-def json_chat(system: str, user: str, temperature: float = 0.2, retries: int = 1) -> dict:
+def json_chat(system: str, user: str, temperature: float = 0.2, retries: int = 1,
+              uid: int = 0) -> dict:
     messages = [{"role": "user", "content": user}]
     last: Exception | None = None
     for _ in range(retries + 1):
-        resp = chat(messages, system=system, temperature=temperature)
+        resp = chat(messages, system=system, temperature=temperature, uid=uid)
         try:
             return _extract_json(resp.content)
         except LLMError as exc:

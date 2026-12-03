@@ -123,21 +123,34 @@ def test_book_detail_and_404(client):
     assert client.get("/api/books/not-a-book").status_code == 404
 
 
-def test_settings_reports_presets_without_leaking_key(client):
+def test_settings_report_presets_without_leaking_key(client):
     r = client.get("/api/settings/llm")
     assert r.status_code == 200
     data = r.json()
     assert "deepseek" in data["presets"]
     assert "api_key" not in data["settings"]
-    assert data["can_edit"] is True  # 第一个账号是管理员
+    assert data["can_edit"] is True  # 每个账号都能改自己的
 
 
-def test_non_admin_cannot_edit_settings():
+def test_each_user_has_own_llm_settings():
     reg = TestClient(app)
     reg.post("/api/auth/register", json={"username": "third", "password": "secret123"})
-    r = reg.post("/api/settings/llm", json={"provider": "deepseek"})
-    assert r.status_code == 403
-    assert reg.get("/api/settings/llm").json()["can_edit"] is False
+    r = reg.post("/api/settings/llm", json={"provider": "deepseek", "api_key": "sk-third-secret"})
+    assert r.status_code == 200
+    assert r.json()["settings"]["has_key"] is True
+    assert r.json()["settings"]["key_tail"] == "cret"
+    assert r.json()["ready"] is True
+
+    # 另一个账号看不到，也不会用到别人的 Key
+    other = TestClient(app)
+    other.post("/api/auth/register", json={"username": "fourth", "password": "secret123"})
+    mine = other.get("/api/settings/llm").json()
+    assert mine["settings"]["has_key"] is False
+    assert mine["ready"] is False
+
+    # 留空保存不会清掉已经存好的 Key
+    reg.post("/api/settings/llm", json={"provider": "deepseek"})
+    assert reg.get("/api/settings/llm").json()["settings"]["has_key"] is True
 
 
 def test_wrong_book_is_private():

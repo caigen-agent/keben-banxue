@@ -14,11 +14,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import agent, books, catalog, db
 from .auth import COOKIE_NAME, SESSION_DAYS, hash_password, new_token, verify_password
-from .config import PROVIDER_PRESETS, WEB_DIR, llm_settings, update_llm
+from .config import (PROVIDER_PRESETS, WEB_DIR, migrate_global_llm_to_admin,
+                     update_user_llm, user_llm_settings)
 from .llm import LLMError, NotConfigured, chat as llm_chat, current_settings
 
 app = FastAPI(title="课本伴学", version="1.1")
 db.init()
+migrate_global_llm_to_admin()
 
 ACCESS_USER = os.environ.get("KEBEN_ACCESS_USER", "keben")
 ACCESS_PASSWORD = os.environ.get("KEBEN_ACCESS_PASSWORD", "")
@@ -196,8 +198,8 @@ def bootstrap(user: dict = Depends(current_user)):
         "user": db.public_user(user),
         "current_book": current,
         "stats": db.stats(user["id"]),
-        "llm": llm_settings(),
-        "ready": current_settings()["ready"],
+        "llm": user_llm_settings(user["id"]),
+        "ready": current_settings(user["id"])["ready"],
         "invite_required": bool(INVITE_CODE),
     }
 
@@ -377,8 +379,9 @@ def mastered(wid: int, user: dict = Depends(current_user)):
 
 @app.get("/api/settings/llm")
 def get_llm_settings(user: dict = Depends(current_user)):
-    return {"settings": llm_settings(), "ready": current_settings()["ready"],
-            "presets": PROVIDER_PRESETS, "can_edit": user["role"] == "admin"}
+    """每个账号读自己的 AI 配置；Key 只回传尾号。"""
+    return {"settings": user_llm_settings(user["id"]), "ready": current_settings(user["id"])["ready"],
+            "presets": PROVIDER_PRESETS, "can_edit": True}
 
 
 class LLMBody(BaseModel):
@@ -391,18 +394,18 @@ class LLMBody(BaseModel):
 
 @app.post("/api/settings/llm")
 def save_llm(body: LLMBody, user: dict = Depends(current_user)):
-    if user["role"] != "admin":
-        raise HTTPException(403, "AI 设置只能由管理员修改")
-    settings = update_llm(body.provider, body.kind, body.base_url, body.model, body.api_key)
-    return {"settings": settings, "ready": current_settings()["ready"]}
+    """保存当前账号自己的模型配置和 Key，不影响其他账号。"""
+    settings = update_user_llm(user["id"], body.provider, body.kind, body.base_url,
+                               body.model, body.api_key)
+    return {"settings": settings, "ready": current_settings(user["id"])["ready"]}
 
 
 @app.post("/api/settings/llm/test")
 def test_llm(user: dict = Depends(current_user)):
-    if user["role"] != "admin":
-        raise HTTPException(403, "AI 设置只能由管理员操作")
+    """用当前账号自己的 Key 试连一次。"""
     t0 = time.time()
-    resp = llm_chat([{"role": "user", "content": "只回复两个字：正常"}], temperature=0, max_tokens=20)
+    resp = llm_chat([{"role": "user", "content": "只回复两个字：正常"}],
+                    temperature=0, max_tokens=20, uid=user["id"])
     return {"ok": True, "reply": resp.content[:50], "ms": int((time.time() - t0) * 1000)}
 
 

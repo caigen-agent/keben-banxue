@@ -104,6 +104,36 @@ def test_profile_updates(tmp_path, monkeypatch):
     assert "password_hash" not in p and "salt" not in p
 
 
+def test_user_llm_is_isolated_per_account(tmp_path, monkeypatch):
+    _fresh(tmp_path, monkeypatch)
+    a = _add_user("小明")
+    b = _add_user("小红")
+    db.save_user_llm(a, {"provider": "deepseek", "kind": "openai",
+                         "base_url": "https://api.deepseek.com",
+                         "model": "deepseek-chat", "api_key": "sk-a"})
+    assert db.get_user_llm(a)["api_key"] == "sk-a"
+    assert db.get_user_llm(b) is None
+
+
+def test_legacy_global_llm_migrates_to_admin_once(tmp_path, monkeypatch):
+    from app.config import migrate_global_llm_to_admin
+
+    _fresh(tmp_path, monkeypatch)
+    salt, digest = auth.hash_password("secret123")
+    admin = db.create_user("admin1", digest, salt, "管理员", "admin")
+    db.set_meta("llm", '{"provider":"deepseek","kind":"openai",'
+                       '"base_url":"https://api.deepseek.com","model":"deepseek-chat",'
+                       '"api_key":"sk-legacy"}')
+    migrate_global_llm_to_admin()
+    row = db.get_user_llm(admin["id"])
+    assert row and row["api_key"] == "sk-legacy"
+
+    # 已经有个人配置后不再重复迁移，也不覆盖
+    db.save_user_llm(admin["id"], {**row, "api_key": "sk-new"})
+    migrate_global_llm_to_admin()
+    assert db.get_user_llm(admin["id"])["api_key"] == "sk-new"
+
+
 def test_meta_setting_roundtrip(tmp_path, monkeypatch):
     _fresh(tmp_path, monkeypatch)
     assert db.get_meta("llm") is None

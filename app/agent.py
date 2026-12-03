@@ -67,13 +67,13 @@ def generate_quiz(book: dict, ch: dict, count: int = 5, types: list[str] | None 
   ]
 }}
 非选择题的 options 给空数组。"""
-    data = json_chat(QUIZ_SYSTEM, user, temperature=0.4)
+    data = json_chat(QUIZ_SYSTEM, user, temperature=0.4, uid=uid)
     questions = _normalize_questions(data.get("questions") or [])
     if not questions:
         raise LLMError("模型没有返回有效题目，请重试")
     questions = questions[:count]
 
-    verified = _verify_questions(book, ch, questions, text)
+    verified = _verify_questions(book, ch, questions, text, uid)
     quiz_id = "q" + uuid.uuid4().hex[:12]
     db.save_quiz(uid, quiz_id, book["id"], ch["id"], ch["title"], questions)
     db.add_event(uid, "quiz_generate", book["id"], ch["id"], {"quiz_id": quiz_id, "count": len(questions),
@@ -125,7 +125,7 @@ def _choice_letter(answer: str, options: list[str]) -> str:
     return answer[:1].upper()
 
 
-def _verify_questions(book: dict, ch: dict, questions: list[dict], text: str) -> int:
+def _verify_questions(book: dict, ch: dict, questions: list[dict], text: str, uid: int = 0) -> int:
     """让模型独立做一遍，找出答案不一致的题并修正。返回通过校验的题数。"""
     if not questions:
         return 0
@@ -144,7 +144,7 @@ def _verify_questions(book: dict, ch: dict, questions: list[dict], text: str) ->
 题目：
 {json.dumps(stripped, ensure_ascii=False)}"""
     try:
-        data = json_chat(QUIZ_SYSTEM, user, temperature=0.0)
+        data = json_chat(QUIZ_SYSTEM, user, temperature=0.0, uid=uid)
         judged = {int(a["id"]): str(a.get("answer", "")).strip() for a in data.get("answers", [])
                   if str(a.get("id", "")).isdigit()}
     except (LLMError, ValueError, TypeError):
@@ -173,7 +173,7 @@ def _verify_questions(book: dict, ch: dict, questions: list[dict], text: str) ->
 需要复核的题：
 {json.dumps(bad, ensure_ascii=False)}"""
     try:
-        fixed = json_chat(QUIZ_SYSTEM, fix_user, temperature=0.1)
+        fixed = json_chat(QUIZ_SYSTEM, fix_user, temperature=0.1, uid=uid)
         new_qs = {q["stem"]: q for q in _normalize_questions(fixed.get("questions") or [])}
     except LLMError:
         return len(questions) - len(bad)
@@ -225,7 +225,7 @@ def grade_quiz(quiz: dict, answers: dict[str, str], uid: int = 0) -> dict:
             needs_ai.append(q)
 
     if needs_ai:
-        verdicts = _ai_grade(quiz, needs_ai, {str(r["id"]): r["your_answer"] for r in results})
+        verdicts = _ai_grade(quiz, needs_ai, {str(r["id"]): r["your_answer"] for r in results}, uid)
         for r in results:
             if r["correct"] is None:
                 v = verdicts.get(r["id"], {})
@@ -256,8 +256,8 @@ def grade_quiz(quiz: dict, answers: dict[str, str], uid: int = 0) -> dict:
             "advice": _advice(score, total, wrong_kps)}
 
 
-def _ai_grade(quiz: dict, questions: list[dict], my_answers: dict) -> dict:
-    cfg = current_settings()
+def _ai_grade(quiz: dict, questions: list[dict], my_answers: dict, uid: int = 0) -> dict:
+    cfg = current_settings(uid)
     if not cfg["ready"]:
         return {q["id"]: {"correct": False, "feedback": "未配置 AI，无法批改主观题。"} for q in questions}
     payload = [{"id": q["id"], "stem": q["stem"], "reference_answer": q["answer"],
@@ -267,7 +267,7 @@ def _ai_grade(quiz: dict, questions: list[dict], my_answers: dict) -> dict:
 章节：{quiz['chapter_title']}
 题目：{json.dumps(payload, ensure_ascii=False)}"""
     try:
-        data = json_chat("你是严谨的中国教材老师，负责批改作业。", user, temperature=0.0)
+        data = json_chat("你是严谨的中国教材老师，负责批改作业。", user, temperature=0.0, uid=uid)
         return {int(v["id"]): {"correct": bool(v.get("correct")), "feedback": str(v.get("feedback", ""))}
                 for v in data.get("verdicts", []) if str(v.get("id", "")).isdigit()}
     except (LLMError, ValueError, TypeError):
@@ -310,10 +310,10 @@ def chat_tools() -> list[dict]:
 
 
 def ask(book: dict, ch: dict, message: str, chat_id: str | None = None, uid: int = 0) -> dict:
-    cfg = current_settings()
+    cfg = current_settings(uid)
     if not cfg["ready"]:
         return {"chat_id": chat_id or "", "answer":
-                "我还没有接上 AI 模型。点「我的 → AI 设置」，填一个模型接口（推荐 DeepSeek），就能问我题目了。"
+                "我还没有接上 AI 模型。点「我的 → AI 设置」，填上你自己的 API Key（推荐 DeepSeek），就能问我题目了。"
                 "在那之前，你仍然可以看教材、读章节。", "needs_setup": True}
     chat_id = chat_id or "chat" + uuid.uuid4().hex[:10]
     db.create_chat(uid, chat_id, book["id"], ch["id"])
@@ -326,7 +326,7 @@ def ask(book: dict, ch: dict, message: str, chat_id: str | None = None, uid: int
 
     answer = ""
     for _ in range(5):
-        resp = chat(messages, system=system, tools=chat_tools(), temperature=0.5, max_tokens=1500)
+        resp = chat(messages, system=system, tools=chat_tools(), temperature=0.5, max_tokens=1500, uid=uid)
         if not resp.tool_calls:
             answer = resp.content
             break
@@ -376,7 +376,7 @@ def explain_chapter(book: dict, ch: dict, uid: int = 0) -> dict:
 ---
 {text}
 ---"""
-    data = json_chat(QUIZ_SYSTEM, user, temperature=0.3)
+    data = json_chat(QUIZ_SYSTEM, user, temperature=0.3, uid=uid)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1))
     db.add_event(uid, "explain", book["id"], ch["id"])
     return data

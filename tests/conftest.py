@@ -1,7 +1,7 @@
 from app import db
 
 TABLES = ("users", "sessions", "quiz_sets", "attempts", "wrong_book",
-          "chats", "chat_messages", "events", "settings")
+          "chats", "chat_messages", "events", "settings", "user_llm")
 
 
 def reset_pg() -> None:

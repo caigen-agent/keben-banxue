@@ -43,7 +43,7 @@ def test_grade_quiz_objective_and_ai(monkeypatch):
     saved = {}
     monkeypatch.setattr(db, "save_attempt", lambda *a, **k: saved.update(attempt=a))
     monkeypatch.setattr(db, "add_wrong", lambda *a, **k: saved.update(wrong=True))
-    monkeypatch.setattr(agent, "_ai_grade", lambda quiz, questions, answers: {
+    monkeypatch.setattr(agent, "_ai_grade", lambda quiz, questions, answers, uid=0: {
         4: {"correct": True, "feedback": "思路正确"},
     })
     result = agent.grade_quiz(_quiz(), {"1": "B", "2": "对", "3": "9", "4": "先乘后加"})
@@ -57,7 +57,7 @@ def test_grade_quiz_collects_wrong_points(monkeypatch):
     captured = []
     monkeypatch.setattr(db, "save_attempt", lambda *a, **k: None)
     monkeypatch.setattr(db, "add_wrong", lambda *a, **k: captured.append(a))
-    monkeypatch.setattr(agent, "_ai_grade", lambda quiz, questions, answers: {
+    monkeypatch.setattr(agent, "_ai_grade", lambda quiz, questions, answers, uid=0: {
         4: {"correct": False, "feedback": "漏了步骤"},
     })
     result = agent.grade_quiz(_quiz(), {"1": "A", "2": "错", "3": "6", "4": "不知道"})

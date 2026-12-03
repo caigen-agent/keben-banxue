@@ -98,6 +98,15 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS user_llm (
+  user_id INTEGER PRIMARY KEY,
+  provider TEXT NOT NULL DEFAULT 'deepseek',
+  kind TEXT NOT NULL DEFAULT 'openai',
+  base_url TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  api_key TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
 """
 
 SCHEMA_PG = SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
@@ -281,6 +290,40 @@ def delete_session(token: str) -> None:
 def delete_user_sessions(uid: int, keep: str = "") -> None:
     with _lock, conn() as c:
         c.execute("DELETE FROM sessions WHERE user_id=? AND token<>?", (uid, keep))
+
+
+# ---------- 每个账号自己的 AI 配置 ----------
+
+def get_user_llm(uid: int) -> dict | None:
+    with conn() as c:
+        row = c.execute("SELECT * FROM user_llm WHERE user_id=?", (uid,)).fetchone()
+    return dict(row) if row else None
+
+
+def has_user_llm() -> bool:
+    with conn() as c:
+        return c.execute("SELECT 1 FROM user_llm LIMIT 1").fetchone() is not None
+
+
+def first_admin() -> dict | None:
+    with conn() as c:
+        row = c.execute("SELECT * FROM users WHERE role='admin' ORDER BY id LIMIT 1").fetchone()
+    return dict(row) if row else None
+
+
+def save_user_llm(uid: int, cfg: dict) -> None:
+    values = (uid, cfg.get("provider", "deepseek"), cfg.get("kind", "openai"),
+              cfg.get("base_url", ""), cfg.get("model", ""), cfg.get("api_key", ""), now())
+    if IS_PG:
+        sql = ("INSERT INTO user_llm(user_id, provider, kind, base_url, model, api_key, updated_at) "
+               "VALUES(?,?,?,?,?,?,?) ON CONFLICT (user_id) DO UPDATE SET "
+               "provider=EXCLUDED.provider, kind=EXCLUDED.kind, base_url=EXCLUDED.base_url, "
+               "model=EXCLUDED.model, api_key=EXCLUDED.api_key, updated_at=EXCLUDED.updated_at")
+    else:
+        sql = ("INSERT OR REPLACE INTO user_llm(user_id, provider, kind, base_url, model, api_key, updated_at) "
+               "VALUES(?,?,?,?,?,?,?)")
+    with _lock, conn() as c:
+        c.execute(sql, values)
 
 
 # ---------- 键值设置（AI 配置等） ----------

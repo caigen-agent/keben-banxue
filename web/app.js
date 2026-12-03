@@ -221,7 +221,7 @@
           ${register ? `<div class="field"><label>确认密码</label><input id="auPass2" type="password" autocomplete="new-password" maxlength="64"></div>` : ""}
           ${register && invite ? `<div class="field"><label>邀请码</label><input id="auInvite" maxlength="40" placeholder="向管理员索取"></div>` : ""}
           <button class="btn primary block lg" id="auGo" style="margin-top:18px">${register ? "注册并开始" : "登录"}</button>
-          <p class="tiny muted center" style="margin:14px 0 0">${register && !S.boot?.registered ? "第一个注册的账号是管理员，负责填写 AI 设置。" : ""}</p>
+          <p class="tiny muted center" style="margin:14px 0 0">${register && !S.boot?.registered ? "第一个注册的账号是管理员，可以查看用户列表。每个账号用自己的 AI Key。" : ""}</p>
         </div>
         <p class="tiny muted center" style="margin-top:20px">教材索引来自开源项目 TapXWorld/ChinaTextbook · 仅供个人学习</p>
       </section>`;
@@ -815,7 +815,7 @@
       `);
     } catch (e) {
       hideLoading();
-      if (e.status === 409) { toast("先配置 AI 才能生成知识卡片"); location.hash = "#/settings"; }
+      if (e.status === 409) { toast("先在 AI 设置里填自己的 Key，才能生成知识卡片"); location.hash = "#/settings"; }
       else toast(e.message);
     }
   }
@@ -892,7 +892,7 @@
             ${[[1, "基础"], [2, "中等"], [3, "提高"]].map(([n, label]) => `<button class="chip ${st.difficulty === n ? "active" : ""}" data-diff="${n}">${label}</button>`).join("")}
           </div>
         </div>
-        ${!aiReady() ? `<div class="notice">还没有配置 AI，出题和批改前先填一个模型 Key。<a href="#/settings">去设置 →</a></div>` : ""}
+        ${!aiReady() ? `<div class="notice">还没有配置 AI，出题和批改前先填你自己的模型 Key。<a href="#/settings">去设置 →</a></div>` : ""}
         <button class="btn primary block lg" id="startQuiz" style="margin-top:${aiReady() ? 22 : 12}px">开始出题</button>
         <p class="tiny muted center" style="margin:10px 0 0">AI 会先出题，再独立做一遍校验答案</p>
       </div>
@@ -933,7 +933,7 @@
       location.hash = "#/practice/" + book.id + "/" + ch.id + "/quiz";
     } catch (e) {
       clearInterval(timer); hideLoading();
-      if (e.status === 409) { toast("先配置 AI 模型才能出题"); location.hash = "#/settings"; }
+      if (e.status === 409) { toast("先在 AI 设置里填自己的 Key，才能出题"); location.hash = "#/settings"; }
       else toast(e.message);
     }
   }
@@ -1179,13 +1179,9 @@
         <button class="menu-item" onclick="location.hash='#/wrong'">
           <span class="mi">✎</span><span><b>错题本</b><small>${st.wrong_count || 0} 道待复习</small></span><span class="arrow">›</span>
         </button>
-        ${isAdmin ? `
         <button class="menu-item" onclick="location.hash='#/settings'">
-          <span class="mi">⚙</span><span><b>AI 设置</b><small>${aiReady() ? "已配置 · " + esc(S.llm.model || "") : "未配置，出题和批改不可用"}</small></span><span class="arrow">›</span>
-        </button>` : `
-        <div class="menu-item static">
-          <span class="mi">⚙</span><span><b>AI 模型</b><small>${aiReady() ? "由管理员配置，已可用" : "等待管理员配置"}</small></span>
-        </div>`}
+          <span class="mi">⚙</span><span><b>AI 设置</b><small>${aiReady() ? "已配置 · " + esc(S.llm?.model || "") : "填上自己的 API Key，才能出题、批改和问答"}</small></span><span class="arrow">›</span>
+        </button>
         ${isAdmin ? `
         <button class="menu-item" onclick="location.hash='#/users'">
           <span class="mi">👥</span><span><b>用户列表</b><small>查看已注册账号与使用情况</small></span><span class="arrow">›</span>
@@ -1205,7 +1201,7 @@
       </div>
       <div class="section-title"><h2>关于</h2></div>
       <div class="card">
-        <p class="small" style="margin:0 0 8px">课本伴学：教材文字从 PDF 抽取，出题和批改由管理员配置的 AI 模型完成。你的练习、错题和对话只记在自己账号下，看不到别人的数据。</p>
+        <p class="small" style="margin:0 0 8px">课本伴学：教材文字从 PDF 抽取，出题和批改用你在「AI 设置」里填的模型完成，费用由你和模型厂商直接结算。你的练习、错题、对话和 Key 都只记在自己账号下，看不到别人的数据。</p>
         <p class="tiny muted" style="margin:0">教材索引来自开源项目 <b>TapXWorld/ChinaTextbook</b>（GitHub）。教材版权归原出版单位所有，本工具仅供个人学习，请勿商用或再分发。</p>
       </div>
       <p class="tiny muted center" style="margin-top:24px">课本伴学 v1.1 · 人机协作完成</p>
@@ -1275,29 +1271,19 @@
     };
   }
 
-  /* ---------- AI 设置 ---------- */
+  /* ---------- AI 设置（每个账号用自己的 Key） ---------- */
   async function renderSettings() {
     const data = await api("/api/settings/llm");
     S.settings = data;
-    if (!data.can_edit) {
-      const st = data.settings || {};
-      view.innerHTML = `
-        <a class="tiny muted" href="#/me" style="display:inline-block;margin:6px 0 12px">‹ 返回</a>
-        <div class="page-head"><h1>AI 模型</h1><p>由管理员统一配置，所有账号共用</p></div>
-        <div class="card" style="background:${data.ready ? "var(--brand-soft)" : "#f6ecd6"};border-color:transparent">
-          <b class="small">${data.ready ? "已连接" : "还没配置"}</b>
-          <p class="tiny muted" style="margin:4px 0 0">${data.ready ? esc(st.model || "") + " · " + esc(st.base_url || "") : "出题、批改和问答要等管理员填好 AI 接口后才能用。教材阅读不受影响。"}</p>
-        </div>`;
-      return;
-    }
+    S._provider = "";
     const s = data.settings || {};
     const presets = data.presets || {};
     const current = presets[s.provider] || { label: s.provider, hint: "" };
     view.innerHTML = `
       <a class="tiny muted" href="#/me" style="display:inline-block;margin:6px 0 12px">‹ 返回</a>
-      <div class="page-head"><h1>AI 设置</h1><p>出题、批改、问答都走这个模型。Key 只存在本机文件里。</p></div>
+      <div class="page-head"><h1>AI 设置</h1><p>每个账号填自己的模型 Key，费用自己承担，平台不经手。</p></div>
       ${data.ready ? `<div class="card" style="background:var(--brand-soft);border-color:transparent;margin-bottom:14px"><b class="small">已连接</b> <span class="tiny muted">${esc(s.model || "")} · ${esc(s.base_url || "")}${s.has_key ? " · Key 尾号 " + esc(s.key_tail) : ""}</span></div>` : `
-      <div class="card" style="background:#f6ecd6;border-color:transparent;margin-bottom:14px"><b class="small">还没配置</b><p class="tiny muted" style="margin:4px 0 0">推荐 DeepSeek：注册后在控制台创建 API Key，填到下面即可。</p></div>`}
+      <div class="card" style="background:#f6ecd6;border-color:transparent;margin-bottom:14px"><b class="small">还没配置</b><p class="tiny muted" style="margin:4px 0 0">出题、批改、问答要先用你自己的 API Key。只看教材不受影响。</p></div>`}
       <div class="section-title"><h2>选择服务商</h2></div>
       <div class="preset-grid">
         ${Object.entries(presets).map(([k, p]) => `
@@ -1308,13 +1294,14 @@
       <div class="card" style="margin-top:14px">
         <div class="field"><label>接口地址</label><input id="llmBase" value="${esc(s.base_url || "")}" placeholder="https://api.deepseek.com"></div>
         <div class="field"><label>模型名称</label><input id="llmModel" value="${esc(s.model || "")}" placeholder="deepseek-chat"></div>
-        <div class="field"><label>API Key</label><input id="llmKey" type="password" placeholder="${s.has_key ? "已保存（尾号 " + esc(s.key_tail) + "），留空不修改" : "粘贴你的 API Key"}" autocomplete="off"></div>
+        <div class="field"><label>API Key</label><input id="llmKey" type="password" placeholder="${s.has_key ? "已保存（尾号 " + esc(s.key_tail) + "），留空不修改" : "粘贴你自己的 API Key"}" autocomplete="off"></div>
         <p class="note" style="margin-top:10px">${esc(current.hint || "")}</p>
+        <p class="note" style="margin-top:8px">怎么获取：打开服务商控制台注册并充值，在「API Keys」里创建 Key，粘贴到上面。费用按调用量从你自己的账户扣。${current.console ? ` <a href="${esc(current.console)}" target="_blank" rel="noopener" style="color:var(--brand)">去 ${esc(current.label)} 控制台 →</a>` : ""}</p>
         <div class="row" style="margin-top:16px">
           <button class="btn primary grow" id="saveLlm">保存</button>
           <button class="btn" id="testLlm">测试连接</button>
         </div>
-        <p class="tiny muted" style="margin:12px 0 0">设置保存在 data/config.json（仅本人可读）。不配置也能读教材，但出题、批改和问答不可用。</p>
+        <p class="tiny muted" style="margin:12px 0 0">Key 只保存在你的账号下，管理员和其他用户都看不到。换 Key 直接覆盖保存。</p>
       </div>
     `;
     view.querySelectorAll("[data-provider]").forEach((b) => b.onclick = () => {
